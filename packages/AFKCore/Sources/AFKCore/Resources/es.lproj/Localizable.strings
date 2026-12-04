@@ -542,3 +542,9 @@
 "El Mac llegó a su límite de sesiones. Cierra alguna o cambia el límite en el Mac." = "El Mac llegó a su límite de sesiones. Cierra alguna o cambia el límite en el Mac.";
 "El Mac no pudo abrir la terminal." = "El Mac no pudo abrir la terminal.";
 "La carpeta del grupo no existe en el Mac. La terminal se abrió en tu carpeta personal." = "La carpeta del grupo no existe en el Mac. La terminal se abrió en tu carpeta personal.";
+"Reabierta por AFK · los procesos anteriores terminaron" = "Reabierta por AFK · los procesos anteriores terminaron";
+"Reabrir las terminales al abrir AFK" = "Reabrir las terminales al abrir AFK";
+"También tras un apagón. Vuelven en su última carpeta con el final de su salida; sus procesos no. Solo se repite el comando de inicio de su grupo." = "También tras un apagón. Vuelven en su última carpeta con el final de su salida; sus procesos no. Solo se repite el comando de inicio de su grupo.";
+"Abrir AFK al iniciar sesión" = "Abrir AFK al iniciar sesión";
+"Permite AFK en Ajustes del Sistema › General › Ítems de inicio." = "Permite AFK en Ajustes del Sistema › General › Ítems de inicio.";
+"AFK reabrió %d de %d terminales por el límite de sesiones. Súbelo en Ajustes y vuelve a abrir AFK para reabrir las demás." = "AFK reabrió %d de %d terminales por el límite de sesiones. Súbelo en Ajustes y vuelve a abrir AFK para reabrir las demás.";

@@ -49,7 +49,7 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
             scrollback: terminal.cols * terminal.rows))
         var bytes = ""
         for row in 0..<terminal.rows {
-            if let line = terminal.getLine(row: row) { bytes += render(line, source: terminal, trim: true).ansi }
+            if let line = terminal.getLine(row: row) { bytes += Self.render(line, source: terminal, trim: true).ansi }
             if row + 1 < terminal.rows && terminal.getLine(row: row + 1)?.isWrapped != true { bytes += "\r\n" }
         }
         let cursor = terminal.getCursorLocation()
@@ -58,7 +58,7 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
         copy.resize(cols: size.columns, rows: size.rows)
         do {
             for row in 0..<copy.buffer.yDisp {
-                if let line = copy.getScrollInvariantLine(row: row) { try archive?.append(render(line, source: copy)) }
+                if let line = copy.getScrollInvariantLine(row: row) { try archive?.append(Self.render(line, source: copy)) }
             }
         } catch { self.error = error }
     }
@@ -69,7 +69,7 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
         while boundary < end {
             if promotedRows > 0 { promotedRows -= 1; boundary += 1; continue }
             if let line = source.getScrollInvariantLine(row: boundary), error == nil {
-                do { try archive?.append(render(line, source: source)) } catch { self.error = error }
+                do { try archive?.append(Self.render(line, source: source)) } catch { self.error = error }
             }
             boundary += 1
         }
@@ -95,7 +95,7 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
         let cursor = terminal.getCursorLocation()
         var viewport = TerminalViewport(size: TerminalSize(columns: terminal.cols, rows: terminal.rows),
             rows: (0..<terminal.rows).map { row in
-                terminal.getLine(row: row).map { render($0, source: terminal, columns: terminal.cols) } ?? TerminalRow(ansi: "", columns: terminal.cols)
+                terminal.getLine(row: row).map { Self.render($0, source: terminal, columns: terminal.cols) } ?? TerminalRow(ansi: "", columns: terminal.cols)
             }, cursorX: min(terminal.cols - 1, cursor.x), cursorY: min(terminal.rows - 1, cursor.y), cursorVisible: cursorVisible,
             applicationCursor: terminal.applicationCursor, bracketedPaste: terminal.bracketedPasteMode,
             keyboardFlags: UInt32(terminal.keyboardEnhancementFlags.rawValue), historyCount: error == nil ? archive?.count ?? 0 : 0, sequence: sequence)
@@ -104,7 +104,41 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
         viewport.scrollDown = scrollEvent(button: 5)
         return viewport
     }
-    private func render(_ line: BufferLine, source: Terminal, trim: Bool = false, columns: Int? = nil) -> TerminalRow {
+    /// The end of an earlier recording as plain rendered rows, so a new shell can show it without
+    /// inheriting the old screen mode, cursor or an escape sequence cut in half. Reads at most
+    /// `maxBytes` of the recording and returns at most `maxLines` rows. Safe off the main actor.
+    nonisolated static func previousOutput(_ recording: URL, maxBytes: UInt64 = 256 * 1024, maxLines: Int = 200) -> String? {
+        let reader: TerminalHistory.Reader, size: TerminalSize
+        do { reader = try TerminalHistory.Reader(recording); size = try reader.seekTail(maxBytes) ?? .initial } catch { return nil }
+        let delegate = SilentDelegate()
+        let terminal = Terminal(delegate: delegate, options: TerminalOptions(cols: size.columns, rows: size.rows, scrollback: maxLines))
+        // One record at a time: a tail torn by a power cut costs only its last record.
+        while let events = try? reader.next(maxBytes: 1), !events.isEmpty {
+            for event in events {
+                if let data = event.data { terminal.feed(buffer: Array(data)[...]) }
+                if let size = event.size { terminal.resize(cols: size.columns, rows: size.rows) }
+            }
+        }
+        var lines: [(text: String, blank: Bool)] = []
+        let buffer = terminal.buffer
+        for row in buffer.totalLinesTrimmed..<(buffer.totalLinesTrimmed + buffer.yDisp + terminal.rows) {
+            guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
+            let text = render(line, source: terminal, trim: true).ansi, blank = line.getTrimmedLength() == 0
+            if line.isWrapped, let last = lines.popLast() { lines.append((last.text + text, last.blank && blank)) }
+            else { lines.append((text, blank)) }
+        }
+        while lines.last?.blank == true { lines.removeLast() }
+        // Colors can make a row long; stay well inside the network replay limit.
+        var shown: [String] = [], bytes = 0
+        for line in lines.suffix(maxLines).reversed() {
+            bytes += line.text.utf8.count + 2
+            guard bytes <= 64 * 1024 else { break }
+            shown.append(line.text)
+        }
+        guard !shown.isEmpty else { return nil }
+        return "\u{1b}[0m" + shown.reversed().joined(separator: "\r\n") + "\r\n"
+    }
+    nonisolated private static func render(_ line: BufferLine, source: Terminal, trim: Bool = false, columns: Int? = nil) -> TerminalRow {
         var text = "", previous: Attribute?
         // Alternate-screen lines can retain their old width after narrowing the terminal.
         let count = min(columns ?? line.count, trim ? line.getTrimmedLength() : line.count)
@@ -113,11 +147,11 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
             guard cell.width != 0 else { continue }
             if previous != cell.attribute { text += sgr(cell.attribute); previous = cell.attribute }
             let character = source.getCharacter(for: cell)
-            text += character.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) ? " " : String(character)
+            text += character.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) }) ? " " : String(character)
         }
         return TerminalRow(ansi: text + "\u{1b}[0m", columns: columns ?? line.count)
     }
-    private func sgr(_ attribute: Attribute) -> String {
+    nonisolated private static func sgr(_ attribute: Attribute) -> String {
         var codes = ["0"]
         for (flag, code) in [(CharacterStyle.bold, "1"), (.dim, "2"), (.italic, "3"), (.underline, "4"),
                              (.blink, "5"), (.inverse, "7"), (.invisible, "8"), (.crossedOut, "9")] {

@@ -20,6 +20,7 @@ final class RemoteModel: ObservableObject {
     private var viewportAck: Task<Void, Never>?
     private var attachmentTimeout: Task<Void, Never>?
     private var prefetchedHistory = false
+    private var hostEpoch: String?
     func scrollHistory(older: Bool) {
         guard ready || selectedInfo?.running == false, viewportID != nil else { return }
         sendHistory(scrollback.request(older: older))
@@ -347,6 +348,11 @@ final class RemoteModel: ObservableObject {
         case "sessions":
             hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true; profiles = m.profiles ?? []
             acceptPendingCreate()
+            // The Mac relaunched: the same session id now names a new shell, so start over.
+            if let next = m.hostEpoch {
+                if let hostEpoch, hostEpoch != next { clearTerminal() }
+                hostEpoch = next
+            }
             if let selected, !sessions.contains(where: { $0.id == selected }) {
                 clearTerminal(); self.selected = nil; sessionNotice = L10n.text("El Mac retiró el acceso a esta sesión.")
             } else if !canClaim { cancelInput(); owner = "" }

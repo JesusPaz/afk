@@ -3,6 +3,7 @@ import CoreImage.CIFilterBuiltins
 import AFKCore
 import AFKHost
 import UniformTypeIdentifiers
+import ServiceManagement
 
 private struct SessionDrag: Codable, Transferable {
     let id: String
@@ -14,14 +15,25 @@ private struct SessionDrag: Codable, Transferable {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var host: HostController?
     private var waitingForTermination = false
+    // Set by macOS on the quit request when logging out, restarting or shutting down.
+    private var systemQuit: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventClass == kCoreEventClass,
+              event.eventID == kAEQuitApplication,
+              let reason = event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue else { return false }
+        return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown].map { OSType($0) }.contains(reason)
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if waitingForTermination { return .terminateLater }
-        guard let host, host.sessions.contains(where: \.running) else { return .terminateNow }
-        let alert = NSAlert(); alert.messageText = L10n.text("¿Detener AFK y sus sesiones?"); alert.informativeText = L10n.text("Se cerrarán los procesos de estas sesiones. Cerrar solo la ventana los mantiene activos.")
-        alert.addButton(withTitle: L10n.text("Detener AFK")); alert.addButton(withTitle: L10n.text("Cancelar"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        guard let host, host.sessions.contains(where: \.running) else { host?.prepareToQuit(); return .terminateNow }
+        // Logging out, restarting or shutting down: the terminals reopen next launch, so don't hold that up.
+        if !systemQuit || !host.reopensAtLaunch {
+            let alert = NSAlert(); alert.messageText = L10n.text("¿Detener AFK y sus sesiones?"); alert.informativeText = L10n.text("Se cerrarán los procesos de estas sesiones. Cerrar solo la ventana los mantiene activos.")
+            alert.addButton(withTitle: L10n.text("Detener AFK")); alert.addButton(withTitle: L10n.text("Cancelar"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
         waitingForTermination = true
+        host.prepareToQuit()
         host.disconnect()
         host.sessions.forEach { $0.terminate() }
         Task { @MainActor in
@@ -33,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             waitingForTermination = false
             sender.reply(toApplicationShouldTerminate: stopped)
             if !stopped {
+                host.quitCancelled()
                 let failure = NSAlert()
                 failure.messageText = L10n.text("No se pudo confirmar el cierre de todas las terminales")
                 failure.informativeText = L10n.text("AFK seguirá abierto para que puedas revisar las sesiones que aún se están cerrando. El acceso remoto quedó desconectado.")
@@ -55,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct AFKMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory)
+    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile)
     var body: some Scene {
         WindowGroup("AFK") { MacWorkspace(host: host).onAppear { delegate.host = host } }
             .defaultSize(width: 1040, height: 720)
@@ -66,6 +79,10 @@ struct AFKMacApp: App {
 
 private struct MacSettings: View {
     @AppStorage(HostController.sessionLimitKey) private var sessionLimit = HostController.defaultSessionLimit
+    @AppStorage(HostController.reopenAtLaunchKey) private var reopenAtLaunch = true
+    @State private var opensAtLogin = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
+    @State private var loginError: String? = SMAppService.mainApp.status == .requiresApproval ? MacSettings.approvalHint : nil
+    private static var approvalHint: String { L10n.text("Permite AFK en Ajustes del Sistema › General › Ítems de inicio.") }
     var body: some View {
         Form {
             Stepper(value: $sessionLimit, in: HostController.sessionLimitRange) {
@@ -73,7 +90,20 @@ private struct MacSettings: View {
             }
             Text(L10n.text("Cada sesión mantiene su shell, su pantalla y su grabación en memoria. Las sesiones terminadas no cuentan."))
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle(L10n.text("Reabrir las terminales al abrir AFK"), isOn: $reopenAtLaunch)
+            Text(L10n.text("También tras un apagón. Vuelven en su última carpeta con el final de su salida; sus procesos no. Solo se repite el comando de inicio de su grupo."))
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle(L10n.text("Abrir AFK al iniciar sesión"), isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
+            if let loginError { Text(loginError).font(.caption).foregroundStyle(.secondary) }
         }.padding(20).frame(width: 420)
+    }
+    private func setOpensAtLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginError = SMAppService.mainApp.status == .requiresApproval ? Self.approvalHint : nil
+        } catch { loginError = error.localizedDescription }
+        // Waiting for approval in System Settings still counts as on.
+        opensAtLogin = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
     }
 }
 
@@ -543,6 +573,7 @@ struct MacWorkspace: View {
         .frame(minWidth: 860, minHeight: 520)
         .onAppear {
             if !host.profiles.contains(profile) { profile = .personal }
+            if host.sessions.isEmpty { host.restoreSessions() }
             if host.sessions.isEmpty { createSession() }
             else if selected == nil { selected = profileSessions.first(where: { !$0.isHidden && $0.running })?.id }
         }

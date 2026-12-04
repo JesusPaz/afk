@@ -46,7 +46,7 @@ public final class HostSession: ObservableObject, Identifiable {
         return String(title[..<separator.lowerBound])
     }
     private var metadataTask: Task<Void, Never>?
-    private var startCommand: String?
+    private(set) var startCommand: String?
     private var startCommandTask: Task<Void, Never>?
     public let feed: TerminalFeed
     @Published public private(set) var running = true
@@ -120,8 +120,19 @@ public final class HostSession: ObservableObject, Identifiable {
         environment.removeValue(forKey: "TERM_PROGRAM_VERSION")
         let directory = directory ?? FileManager.default.homeDirectoryForCurrentUser
         if !process.start(shell: shell, environment: environment.map { "\($0.key)=\($0.value)" }, directory: directory.path) { exited(-1); return }
+        lastDirectory = directory.path
         startCommand = command
     }
+    /// Where the shell was last seen, kept after it ends so AFK can reopen it there.
+    private(set) var lastDirectory: String?
+    func refreshDirectory() -> Bool {
+        guard let now = process.currentDirectory, now != lastDirectory else { return false }
+        lastDirectory = now; return true
+    }
+    /// Ends a session whose shell was never started.
+    func cancelStart() { exited(-1) }
+    /// Shows earlier output above the first prompt. Call before `start`.
+    func showPrevious(_ bytes: Data) { feed.sequence += 1; feed.showPreface(bytes) }
     public func claim(_ client: String) {
         guard running, !closing else { return }
         lease.claim(client); localSequence = 0; lastRenewal = ProcessInfo.processInfo.systemUptime; publishControl()

@@ -109,6 +109,9 @@ additional at-rest encryption. Rendered screens and requested history pages are 
 encrypted device transport; the relay cannot read them. The iPhone retains a bounded
 window in memory, cleared on leave, disconnect, backgrounding or permission removal.
 The disk row index on the Mac has the same owner-only permissions as its recording.
+The list of terminals to reopen at launch (`Restore.json`) is owner-only and holds
+session names, groups, folders and group start commands, never output; it never goes
+to the relay, and reopening never replays earlier input or restores phone grants.
 Browsing history cannot send input to a shell. OS crash reports, swap, backups and shell history are separate.
 No secure memory-erasure guarantee is made.
 

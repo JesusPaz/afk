@@ -34,15 +34,17 @@ public final class HostController: ObservableObject {
     public var profiles: [WorkspaceProfile] {
         [.personal, .work] + customProfiles.keys.sorted().map { WorkspaceProfile(rawValue: $0) }
     }
-    private struct Organization: Codable {
+    struct Organization: Codable {
         var version = 1
         var groups: [SessionGroup] = []
         var sessions: [String: Metadata] = [:]
         var groupProfiles: [String: WorkspaceProfile]?
         var customProfiles: [String: String]?
         var groupStarts: [String: GroupStart]?
+        /// When this was last changed, to pick the newer of preferences and the restore file.
+        var saved: Date?
     }
-    private struct Metadata: Codable {
+    struct Metadata: Codable {
         var label: String?
         var groupID: String?
         var hidden: Bool
@@ -74,6 +76,18 @@ public final class HostController: ObservableObject {
     private let history: AccessHistory
     public var accessEvents: [AccessEvent] { history.events }
     private let historyDirectory: URL?
+    private let restoreFile: URL?
+    private var restoreQueue: [RestoreState.Session] = []
+    // Saved terminals not reopened yet: over the session limit, or not reached. Kept for next launch.
+    private var unrestored: [RestoreState.Session] = []
+    private(set) var pendingStarts: [String: (directory: URL?, command: String?)] = [:]
+    private(set) var restoreTask: Task<Void, Never>?
+    // Changes when AFK launches, so phones know a session id now names a new shell.
+    private let hostEpoch = UUID().uuidString
+    private var ticks = 0
+    private var restoreSave: Task<Void, Never>?
+    private var restoreFrozen = false
+    private let restoreWrites = DispatchQueue(label: "afk.restore-state")
     private let preferences: UserDefaults
     private var restoredConnection = false
     private var recoveryServer: String?
@@ -88,14 +102,19 @@ public final class HostController: ObservableObject {
     private var lockObserver: NSObjectProtocol?
     private var statusSubscription: AnyCancellable?
 
-    public init(preferences: UserDefaults = .standard, access: RemoteAccess? = nil, historyDirectory: URL? = nil) {
+    /// `restoreFile` records the open terminals so `restoreSessions()` can reopen them; nil keeps nothing.
+    public init(preferences: UserDefaults = .standard, access: RemoteAccess? = nil, historyDirectory: URL? = nil, restoreFile: URL? = nil) {
         self.historyDirectory = historyDirectory
+        self.restoreFile = restoreFile
         self.preferences = preferences
-        if let data = preferences.data(forKey: "sessionOrganization"),
-           let saved = try? JSONDecoder().decode(Organization.self, from: data), saved.version == 1 {
+        let state = restoreFile.flatMap(RestoreState.load)
+        let stored = preferences.data(forKey: "sessionOrganization").flatMap { try? JSONDecoder().decode(Organization.self, from: $0) }
+        if let saved = RestoreState.newer(file: state?.organization, preferences: stored), saved.version == 1 {
             organization = saved; groups = saved.groups; groupProfiles = saved.groupProfiles ?? [:]
             customProfiles = saved.customProfiles ?? [:]; groupStarts = saved.groupStarts ?? [:]
         }
+        // Without a valid file nothing reopens: preferences cannot say which shells were open.
+        restoreQueue = state?.sessions ?? []
         self.access = access ?? RemoteAccess(); history = AccessHistory(preferences: preferences)
         remoteAccessPaused = preferences.bool(forKey: "remoteAccessPaused")
         relay.onPairingEnded = { [weak self] in self?.pairing = nil }
@@ -125,7 +144,8 @@ public final class HostController: ObservableObject {
     }
     @discardableResult
     /// `local` is false for phone requests: their missing-folder notice goes to the phone, not to this Mac.
-    public func create(name: String = "Shell", id: String = UUID().uuidString, profile: WorkspaceProfile = .personal, groupID: String? = nil, local: Bool = true) -> HostSession? {
+    public func create(name: String = "Shell", id: String = UUID().uuidString, profile: WorkspaceProfile = .personal, groupID: String? = nil, local: Bool = true,
+                       directory: URL? = nil, deferStart: Bool = false) -> HostSession? {
         guard profiles.contains(profile) else { return nil }
         let groupID = groups.contains(where: { $0.id == groupID }) ? groupID : nil
         if let existing = sessions.first(where: { $0.id == id }) { return existing }
@@ -151,9 +171,117 @@ public final class HostController: ObservableObject {
         }
         // Start from where the session finally landed, so placement and start never diverge.
         let start = session.groupID.flatMap { groupStarts[$0] }
-        let directory = startDirectory(start)
+        // A reopened session's own folder wins over its group's.
+        let directory = directory ?? startDirectory(start)
+        // A command meant for a folder that is gone would run somewhere else: open a plain shell.
+        let command = start?.directory != nil && startDirectory(start) == nil ? nil : start?.command
         if local, directory == nil, let path = start?.directory { error = L10n.format("La carpeta %@ no existe. La terminal se abrió en tu carpeta personal.", path) }
-        sessions.append(session); persistOrganization(); session.start(directory: directory, command: start?.command); publishSessions(); return session
+        sessions.append(session); persistOrganization()
+        if deferStart { pendingStarts[id] = (directory, command) } else { session.start(directory: directory, command: command) }
+        publishSessions(); return session
+    }
+    public static var defaultRestoreFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AFK/Restore.json")
+    }
+    public static let reopenAtLaunchKey = "reopenSessionsAtLaunch"
+    public var reopensAtLaunch: Bool { preferences.object(forKey: Self.reopenAtLaunchKey) as? Bool ?? true }
+    /// Reopens, once per launch, the terminals that were open when AFK last ran, each in its last
+    /// folder. Rows appear at once; each shell starts once the end of its recording is drawn above it,
+    /// or after two seconds. Their processes are gone: only a group's own start command runs again.
+    @discardableResult public func restoreSessions() -> Int {
+        let queue = restoreQueue; restoreQueue = []
+        guard reopensAtLaunch, sessions.isEmpty else { return 0 }
+        var seen = Set<String>()
+        unrestored = queue.filter { UUID(uuidString: $0.id) != nil && seen.insert($0.id).inserted }
+        let total = unrestored.count
+        var limited = false
+        for item in unrestored {
+            guard !atSessionLimit else { limited = true; break }
+            let metadata = organization.sessions[item.id]
+            let groupID = metadata?.groupID.flatMap { id in groups.contains { $0.id == id } ? id : nil }
+            let start = groupID.flatMap { groupStarts[$0] }
+            let directory = RestoreState.directory(saved: item.directory, groupFolder: start?.directory, hasCommand: start?.command != nil)
+            let profile = metadata?.profile.flatMap { profiles.contains($0) ? $0 : nil } ?? .personal
+            // On another failure create shows why; the terminal stays saved for the next launch.
+            guard create(id: item.id, profile: profile, groupID: groupID, directory: directory.map { URL(fileURLWithPath: $0) }, deferStart: true) != nil else { continue }
+            unrestored.removeAll { $0.id == item.id }
+        }
+        if limited {
+            error = L10n.format("AFK reabrió %d de %d terminales por el límite de sesiones. Súbelo en Ajustes y vuelve a abrir AFK para reabrir las demás.", sessions.count, total)
+        }
+        let ids = sessions.map(\.id), root = historyDirectory
+        let fresh = Set(sessions.compactMap { $0.feed.history?.entry.id })
+        // A crash while drawing earlier output must not repeat at every launch: skip it once.
+        let marker = restoreFile?.appendingPathExtension("restoring")
+        guard let root, !ids.isEmpty, marker.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true else {
+            if let marker { try? FileManager.default.removeItem(at: marker) }
+            startRestored(); return ids.count
+        }
+        if let marker { _ = FileManager.default.createFile(atPath: marker.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2)); self?.startRestored()
+        }
+        restoreTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var recordings: [String: URL] = [:]
+            for entry in (try? TerminalHistory.entries(root: root)) ?? [] {
+                // The newest recording of each session from before this launch.
+                if let id = entry.sessionID, ids.contains(id), !fresh.contains(entry.id), recordings[id] == nil { recordings[id] = entry.directory }
+            }
+            await withTaskGroup(of: Void.self) { group in
+                for (id, directory) in recordings {
+                    group.addTask {
+                        let tail = TerminalScreen.previousOutput(directory)
+                        await self?.startRestored(id: id, previous: tail)
+                    }
+                }
+            }
+            await self?.startRestored()
+            if let marker { try? FileManager.default.removeItem(at: marker) }
+        }
+        return ids.count
+    }
+    private var restoredMarker: String {
+        "\u{1b}[2m" + L10n.text("Reabierta por AFK · los procesos anteriores terminaron") + "\u{1b}[0m\r\n\r\n"
+    }
+    /// Starts a reopened shell under its earlier output; later calls for the same id do nothing.
+    private func startRestored(id: String, previous: String? = nil) {
+        guard let start = pendingStarts.removeValue(forKey: id), let session = sessions.first(where: { $0.id == id }) else { return }
+        session.showPrevious(Data(((previous ?? "") + restoredMarker).utf8))
+        session.start(directory: start.directory, command: start.command)
+    }
+    private func startRestored() { for id in sessions.map(\.id) where pendingStarts[id] != nil { startRestored(id: id) } }
+    /// A reopened shell closed before it started simply ends.
+    private func cancelStart(id: String) {
+        if pendingStarts.removeValue(forKey: id) != nil { sessions.first(where: { $0.id == id })?.cancelStart() }
+    }
+    /// Saves what reopens next launch, then stops updating it while the shells are closed for quitting.
+    /// Preferences stay as saved too, so closing the shells cannot make them look newer than the file.
+    public func prepareToQuit() { saveRestoreState(wait: true); restoreFrozen = true; pendingStarts.keys.forEach(cancelStart); clearRestoring() }
+    public func quitCancelled() { restoreFrozen = false; persistOrganization() }
+    /// A quit before the earlier output is drawn is not a crash.
+    private func clearRestoring() { if let restoreFile { try? FileManager.default.removeItem(at: restoreFile.appendingPathExtension("restoring")) } }
+    private func scheduleRestoreSave() {
+        guard restoreFile != nil, !restoreFrozen, restoreSave == nil else { return }
+        restoreSave = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.restoreSave = nil; self?.saveRestoreState()
+        }
+    }
+    func saveRestoreState(wait: Bool = false) {
+        restoreSave?.cancel(); restoreSave = nil
+        guard let restoreFile, !restoreFrozen else { return }
+        // Ended and closing sessions stay closed.
+        let open = sessions.filter { $0.running && !$0.closing && !removalRequested.contains($0.id) }
+        let state = RestoreState(organization: organization, sessions: Array((open.map {
+            RestoreState.Session(id: $0.id, directory: $0.lastDirectory ?? pendingStarts[$0.id]?.directory?.path)
+        } + unrestored).prefix(Self.sessionLimitRange.upperBound)))
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        // Best effort: preferences still keep the organization if this write fails.
+        // A stale file would reopen the wrong terminals; without one, nothing reopens.
+        let write: @Sendable () -> Void = {
+            do { try RestoreState.write(data, to: restoreFile) } catch { try? FileManager.default.removeItem(at: restoreFile) }
+        }
+        if wait { restoreWrites.sync(execute: write) } else { restoreWrites.async(execute: write) }
     }
     var atSessionLimit: Bool { sessions.filter({ $0.running && !removalRequested.contains($0.id) }).count >= sessionLimit }
     /// The group's start folder when it exists; nil means home.
@@ -169,14 +297,19 @@ public final class HostController: ObservableObject {
                 group: groups.first(where: { $0.id == session.groupID }), sessionID: session.id) }
             catch { self.error = error.localizedDescription }
         }
+        guard !restoreFrozen else { return }
         organization.groups = groups
         organization.groupProfiles = groupProfiles
         organization.customProfiles = customProfiles
         organization.groupStarts = groupStarts
+        let previous = organization.sessions
         organization.sessions = Dictionary(uniqueKeysWithValues: sessions.map {
             ($0.id, Metadata(label: $0.userLabel, groupID: $0.groupID, hidden: $0.isHidden, profile: $0.profile))
         })
+        for item in unrestored where organization.sessions[item.id] == nil { organization.sessions[item.id] = previous[item.id] }
+        organization.saved = Date()
         if let data = try? JSONEncoder().encode(organization) { preferences.set(data, forKey: "sessionOrganization") }
+        scheduleRestoreSave()
     }
     private func organizationChanged() { persistOrganization(); publishSessions() }
     public func profileName(_ profile: WorkspaceProfile) -> String {
@@ -280,7 +413,7 @@ public final class HostController: ObservableObject {
     }
     public func closeAndRemove(id: String) {
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        removalRequested.insert(id)
+        removalRequested.insert(id); cancelStart(id: id); saveRestoreState()
         guard session.running else { removeEnded(id: id); return }
         // The session may already be closing, so publish here instead of relying on terminate().
         publishSessions(); session.terminate()
@@ -296,7 +429,7 @@ public final class HostController: ObservableObject {
     var killGracePeriod = Duration.seconds(2)
     public func forceClose(id: String) {
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        removalRequested.insert(id); publishSessions(); session.forceClose()
+        removalRequested.insert(id); cancelStart(id: id); saveRestoreState(); publishSessions(); session.forceClose()
         // A process that survives SIGKILL (another user's, or stuck in the kernel) comes back
         // as «Closing…», so it stays visible and can be forced again.
         Task { [weak self, weak session] in
@@ -406,7 +539,7 @@ public final class HostController: ObservableObject {
         await connect(server: server)
     }
     public func disconnect() { recoveryServer = nil; relay.disconnect() }
-    public func shutdown() { recoveryServer = nil; trustUnlock.invalidate(); accessRevision += 1; relay.disconnect(); sessions.forEach { $0.forceClose() }; timer?.invalidate() }
+    public func shutdown() { restoreFrozen = true; restoreSave?.cancel(); restoreSave = nil; pendingStarts.keys.forEach(cancelStart); clearRestoring(); recoveryServer = nil; trustUnlock.invalidate(); accessRevision += 1; relay.disconnect(); sessions.forEach { $0.forceClose() }; timer?.invalidate() }
     public func stopRemoteAccess() { pause() }
     public func revokeAllDevices() {
         pause()
@@ -479,12 +612,17 @@ public final class HostController: ObservableObject {
         do { try relay.expireInvitationIfNeeded() } catch { self.error = error.localizedDescription }
         let expired = access.expire()
         for (client, session) in expired { record(.expired, client: client, session: session) }
+        var moved = false
+        ticks += 1
         for session in sessions {
+            if ticks % 3 == 0 { session.feed.history?.synchronizeInBackground() }
+            if session.running && session.refreshDirectory() { moved = true }
             let owner = session.lease.owner
             if owner != "local" && !owner.isEmpty && access.level(client: owner, session: session.id) != .control { session.release(owner) }
             session.expireControl()
         }
         if !expired.isEmpty { publishSessions() }
+        if moved { scheduleRestoreSave() }
     }
     func visibleSessions(for client: String) -> [SessionInfo] {
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($0.element.id, $0.offset) })
@@ -516,7 +654,7 @@ public final class HostController: ObservableObject {
         }
     }
     func sessionsMessage(for client: String) -> Message {
-        var m = Message("sessions"); m.sessions = visibleSessions(for: client); m.clientID = client
+        var m = Message("sessions"); m.sessions = visibleSessions(for: client); m.clientID = client; m.hostEpoch = hostEpoch
         m.canCreate = access.canCreate(client: client)
         m.profiles = visibleProfiles(for: client, sessions: m.sessions ?? [])
         return m
