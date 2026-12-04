@@ -46,7 +46,7 @@ Everything in the Mac window works from the keyboard. **⌘/** shows this list i
 | ⇧⌘N / ⇧⌘G | New group / edit the selected group |
 | ⌥⌘N | New profile |
 | ⌘Y / ⇧⌘D / ⇧⌘C | Saved history / Devices / Connection |
-| ⌘, | Settings (live-session limit) |
+| ⌘, | Settings (live-session limit, reopening terminals, open at login) |
 | ⌘/ | Keyboard shortcuts |
 
 The toolbar **+** creates a session next to the selected one; hold it to create a
@@ -86,12 +86,14 @@ into named groups with a symbol and color. A manual name takes precedence over O
 shows the same authorized names and groups. Group editing is currently Mac-only.
 Choose a flat system symbol or a single emoji using the macOS character picker.
 Groups remain saved and visible even after their last session closes, including
-after restarting AFK; their shell processes are not restored.
+after restarting AFK. Open terminals are [reopened at launch](#reopening-terminals-after-a-restart);
+their earlier processes are not.
 
 A group can also set where its terminals start: a folder (empty means `~`) and a
 command typed once the prompt appears, such as `claude`, `codex` or `opencode`.
-Leaving the command returns to the shell. A new group starts from the folder and
-command chosen for the last group created.
+Leaving the command returns to the shell. If the folder no longer exists, the terminal
+opens a plain shell in `~` without running the command, and AFK says so. A new group
+starts from the folder and command chosen for the last group created.
 
 On iPhone, the list follows the same profiles (a switcher at the top remembers the last
 one) with ungrouped sessions first, then groups. **+** asks for the profile and group,
@@ -114,7 +116,7 @@ all shells and renderers running without changing typing control.
 Ungrouped sessions sit at the top of the sidebar, before the groups. Drag sessions
 onto a group header or another session in that group to move them; drop them on an
 ungrouped session or on empty sidebar space to remove their group. Profile names, group assignments and the selected profile survive app
-relaunch; shells do not.
+relaunch; shells start again (see below).
 Restoring a terminal recording yields between bounded batches and shows progress;
 input remains disabled until restoration completes. An unavailable history archive
 shows a notice while the remote live screen continues updating.
@@ -159,6 +161,54 @@ on return. Manual Mac remote-access pause remains in effect until explicitly res
 Authentication cancellation or identity/protocol rejection requires user action;
 recovery never replays uncertain input or automatically reclaims typing control.
 
+## Reopening terminals after a restart
+
+When AFK opens, it reopens the terminals that were open when it last ran: after
+quitting, a crash, restarting the Mac or a power cut with no clean shutdown. Each
+keeps its order, name, group, profile and hidden state, and starts a new shell in the
+folder it was last in (read from the shell process, so the shell need not announce
+it), else its group's folder, else `~`. A group with a start command always starts in
+its own folder, so the command never runs somewhere else; if that folder is gone, it
+opens a plain shell in `~` without the command. The rows appear at once; each shell starts
+after the last screens of its previous recording are drawn above it (at most 200 rows,
+read from the last 256 KiB of the recording, prepared off the main thread), followed by
+**Reopened by AFK · the previous processes ended**. That earlier output is shown but not
+recorded again, so it does not pile up across restarts. A shell whose earlier output is not
+ready within two seconds starts without it. If AFK quits unexpectedly while drawing
+that output, the next launch reopens the terminals without it once.
+
+The processes themselves cannot come back: they ended with AFK or the Mac. AFK never
+replays earlier input. The only command that runs again is the group's own start
+command, exactly as when a new terminal opens in that group, so a group set to
+`claude --continue` picks up its last conversation. Ungrouped terminals get a plain
+shell. Terminals you closed and sessions that had already ended are not reopened.
+Reopening counts toward the live-session limit: AFK reopens up to the limit, says
+how many it left out, and keeps those for the next launch. Phone permissions are not
+reopened: per-session grants ended with AFK; trusted devices keep their access. An
+iPhone that was showing a session reloads it, because the same session now runs a new
+shell.
+
+The list is kept in `~/Library/Application Support/AFK/Restore.json` (owner-only,
+`0600` in a `0700` folder). It is replaced atomically and flushed to disk about a
+second after a terminal, folder or group changes, so a power cut loses at most that
+second. It holds session ids, names, groups, profiles, folders and group start
+commands, never terminal output. If it is missing, damaged or could not be written,
+nothing reopens and the organization comes from AFK's preferences; this is also why
+the first launch after upgrading to a version with this feature starts with one new
+terminal. Recordings are flushed to disk every few seconds, so a power cut loses at
+most the last seconds of earlier output.
+
+Quitting with ⌘Q still asks before stopping the terminals. When macOS logs out,
+restarts or shuts down, AFK stops them without asking, since they reopen at the next
+launch (unless reopening is turned off).
+
+In **Settings** (⌘,), turn off **Reopen terminals at launch** to start with one new
+terminal instead, and turn on **Open AFK at login** to have AFK open by itself after
+the Mac starts (off by default; macOS may ask you to allow it under **System Settings ›
+General › Login Items**). For a Mac that should come back on its own after a power
+cut, also turn on **Start up automatically after a power failure** in **System
+Settings › Energy** (on some Macs, `sudo pmset -a autorestart 1`).
+
 ## Saved terminal history
 
 Mac sessions now record all output and ordered size changes under
@@ -199,7 +249,7 @@ The recording files are owner-only (directories `0700`, files `0600`), contain t
 output that may include secrets, and are not separately encrypted by AFK. They never
 go to the relay. There is no automatic age/size deletion; available disk space is the
 limit. A recording failure is shown in the session while the shell continues running.
-Normal termination flushes the file; a crash/power loss can leave an incomplete tail,
+Normal termination flushes the file, and new output is flushed every few seconds; a crash/power loss can leave an incomplete tail,
 reported when reading it. This does not guarantee recovery of unwritten output.
 
 ## Languages
@@ -211,7 +261,7 @@ The Mac and iPhone apps support English and Spanish. Each app follows the device
 
 - Up to 24 live sessions by default (adjustable in Settings, 1–64) and eight connected clients per Mac; iPhone remembers one Mac.
 - The current controller determines the shared terminal size: Mac window or iPhone viewport (including rotation and keyboard). Observers retain that grid and can scroll when it is larger than their screen. Updated iPhones open the current screen immediately and fetch older history automatically when scrolling backward. The Mac keeps the complete recording on disk. Older iPhones still use the 256 KiB snapshot protocol; update both apps for long sessions.
-- Sessions survive closing the Mac window, **not quitting AFK, reboot or sleep with an active network connection**. There is no separate background helper yet.
+- Sessions survive closing the Mac window, **not quitting AFK, reboot or sleep with an active network connection**. There is no separate background helper yet. After a restart AFK reopens the terminals as new shells in their last folders; their processes are not restored.
 - Reconnection is automatic (see above), but there is no offline keystroke queue and input is never replayed after a disconnect.
 - SwiftUI screens implement the functional flows; final visual polish and accessibility/device validation remain.
 - No App Store release, accounts, file transfer, audio, screen mirroring, Android, Windows or Linux host.

@@ -51,6 +51,27 @@ import AFKCore
         model.suspend()
     }
 
+    func testRelaunchedMacReattachesTheSameSessionID() throws {
+        let model = RemoteModel()
+        let session = SessionInfo(id: "relaunched", name: "Shell", running: true, owner: "local", epoch: 1)
+        var list = Message("sessions"); list.sessions = [session]; list.hostEpoch = "first"
+        model.relay.onMessage?(list); model.attach(session.id)
+        model.relay.onMessage?(try viewportMessage(model, session: session.id))
+        XCTAssertTrue(model.ready)
+        let attachment = model.viewportID
+        model.relay.onMessage?(list)
+        XCTAssertTrue(model.ready, "The same launch keeps the screen")
+        XCTAssertEqual(model.viewportID, attachment)
+        list.hostEpoch = "second"
+        model.relay.onMessage?(list)
+        XCTAssertFalse(model.ready, "A new shell behind the same id is loaded again")
+        XCTAssertNotNil(model.viewportID)
+        XCTAssertNotEqual(model.viewportID, attachment)
+        model.relay.onMessage?(try viewportMessage(model, session: session.id))
+        XCTAssertTrue(model.ready)
+        model.suspend()
+    }
+
     func testMalformedCurrentViewportShowsFailureInsteadOfRestoringForever() throws {
         let model = RemoteModel()
         var list = Message("sessions")

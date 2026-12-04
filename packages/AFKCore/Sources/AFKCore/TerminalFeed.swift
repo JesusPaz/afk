@@ -66,6 +66,15 @@ public final class TerminalFeed: ObservableObject {
         do { try history?.synchronize() } catch { historyError = error.localizedDescription }
     }
     public func append(_ bytes: Data) { append(TerminalEvent(data: bytes)) }
+    /// Output shown before the recording and in the replay but never recorded, so output carried
+    /// over from before a restart is not carried again at the next one.
+    public private(set) var preface: Data?
+    public func showPreface(_ bytes: Data) {
+        let event = TerminalEvent(data: bytes)
+        guard event.isValid else { return }
+        preface = bytes; replay.append(event)
+        for (id, listener) in listeners where replayTasks[id] == nil { listener([event], false) }
+    }
     public func resize(_ size: TerminalSize) { guard size.isValid else { return }; append(TerminalEvent(size: size)) }
     private func append(_ event: TerminalEvent) {
         if let size = event.size { self.size = size }
@@ -91,6 +100,7 @@ public final class TerminalFeed: ObservableObject {
         if let presentation { callback(presentation, true) }
         else if replayHistory, let history {
             callback([], true)
+            if let preface { callback([TerminalEvent(data: preface)], false) }
             do {
                 let reader = try TerminalHistory.Reader(history.entry)
                 if reader.offset < reader.length {

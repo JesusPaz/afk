@@ -57,6 +57,15 @@ final class PTYProcess {
         return fd >= 0
     }
     func canAccept(_ count: Int) -> Bool { fd >= 0 && count <= 64 * 1024 - pending.count }
+    /// The shell's working directory, read from the kernel; shells need not announce it.
+    var currentDirectory: String? {
+        guard pid > 0 else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.hasPrefix("/") ? path : nil
+    }
     private func flush() {
         guard fd >= 0 else { return }
         while !pending.isEmpty {

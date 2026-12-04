@@ -51,6 +51,8 @@ public struct Message: Codable {
     public var profile: String?
     public var groupID: String?
     public var message: String?
+    /// Changes each time the Mac app launches; a session id may then name a new shell.
+    public var hostEpoch: String?
     public init(_ type: String, sessionID: String? = nil) { self.type = type; self.sessionID = sessionID }
 }
 
