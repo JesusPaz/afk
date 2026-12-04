@@ -124,11 +124,12 @@ public final class HostController: ObservableObject {
         return stored == 0 ? Self.defaultSessionLimit : min(max(stored, Self.sessionLimitRange.lowerBound), Self.sessionLimitRange.upperBound)
     }
     @discardableResult
-    public func create(name: String = "Shell", id: String = UUID().uuidString, profile: WorkspaceProfile = .personal, groupID: String? = nil) -> HostSession? {
+    /// `local` is false for phone requests: their missing-folder notice goes to the phone, not to this Mac.
+    public func create(name: String = "Shell", id: String = UUID().uuidString, profile: WorkspaceProfile = .personal, groupID: String? = nil, local: Bool = true) -> HostSession? {
         guard profiles.contains(profile) else { return nil }
         let groupID = groups.contains(where: { $0.id == groupID }) ? groupID : nil
         if let existing = sessions.first(where: { $0.id == id }) { return existing }
-        guard sessions.filter({ $0.running && !removalRequested.contains($0.id) }).count < sessionLimit else { error = L10n.format("Has llegado al límite de %d sesiones. Puedes cambiarlo en Ajustes.", sessionLimit); return nil }
+        guard !atSessionLimit else { error = L10n.format("Has llegado al límite de %d sesiones. Puedes cambiarlo en Ajustes.", sessionLimit); return nil }
         let recording: TerminalHistory?
         do { recording = try historyDirectory.map { try TerminalHistory(root: $0, name: String(name.prefix(60))) } }
         catch { self.error = error.localizedDescription; return nil }
@@ -148,15 +149,19 @@ public final class HostController: ObservableObject {
             if !session.running && self.removalRequested.contains(session.id) { self.removeEnded(id: session.id) }
             else { self.persistOrganization(); self.publishSessions() }
         }
-        let start = groupID.flatMap { groupStarts[$0] }
-        var directory: URL?
-        if let path = start?.directory {
-            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue { directory = url }
-            else { error = L10n.format("La carpeta %@ no existe. La terminal se abrió en tu carpeta personal.", path) }
-        }
+        // Start from where the session finally landed, so placement and start never diverge.
+        let start = session.groupID.flatMap { groupStarts[$0] }
+        let directory = startDirectory(start)
+        if local, directory == nil, let path = start?.directory { error = L10n.format("La carpeta %@ no existe. La terminal se abrió en tu carpeta personal.", path) }
         sessions.append(session); persistOrganization(); session.start(directory: directory, command: start?.command); publishSessions(); return session
+    }
+    var atSessionLimit: Bool { sessions.filter({ $0.running && !removalRequested.contains($0.id) }).count >= sessionLimit }
+    /// The group's start folder when it exists; nil means home.
+    func startDirectory(_ start: GroupStart?) -> URL? {
+        guard let path = start?.directory else { return nil }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue ? url : nil
     }
     private func persistOrganization() {
         for session in sessions {
@@ -489,6 +494,7 @@ public final class HostController: ObservableObject {
             guard !removalRequested.contains(session.id), access.level(client: client, session: session.id) != .none else { return nil }
             var info = session.info
             info.group = groups.first(where: { $0.id == session.groupID })
+            info.profile = session.profile.rawValue
             info.canRemove = access.canClose(client: client, session: session.id)
             info.canControl = access.level(client: client, session: session.id) == .control
             info.canTerminate = access.canClose(client: client, session: session.id)
@@ -496,12 +502,43 @@ public final class HostController: ObservableObject {
             return info
         }
     }
+    /// Trusted devices see every profile and group, empty ones included. Everyone else, temporary
+    /// creators too, only sees the profiles and groups their authorized sessions already reveal,
+    /// plus Personal for creators since they can always create there.
+    func visibleProfiles(for client: String, sessions visible: [SessionInfo]) -> [ProfileInfo] {
+        let trusted = access.isTrusted(client), creator = access.canCreate(client: client)
+        return profiles.compactMap { profile in
+            guard trusted || (creator && profile == .personal) || visible.contains(where: { $0.profile == profile.rawValue }) else { return nil }
+            let shown = groups.filter { group in
+                self.profile(forGroup: group.id) == profile && (trusted || visible.contains { $0.group?.id == group.id })
+            }
+            return ProfileInfo(id: profile.rawValue, name: profileName(profile), groups: shown)
+        }
+    }
+    func sessionsMessage(for client: String) -> Message {
+        var m = Message("sessions"); m.sessions = visibleSessions(for: client); m.clientID = client
+        m.canCreate = access.canCreate(client: client)
+        m.profiles = visibleProfiles(for: client, sessions: m.sessions ?? [])
+        return m
+    }
     private func publishSessions(to client: String? = nil) {
         objectWillChange.send()
-        for id in connectedClients where client == nil || client == id {
-            var m = Message("sessions"); m.sessions = visibleSessions(for: id); m.clientID = id
-            m.canCreate = access.canCreate(client: id); relay.send(m)
+        for id in connectedClients where client == nil || client == id { relay.send(sessionsMessage(for: id)) }
+    }
+    /// A remote create lands in the named group's profile, else the named profile, else Personal.
+    /// It may only name what this device can already see, and a stale choice is rejected rather
+    /// than starting a shell, folder or command somewhere else.
+    func requestedPlacement(_ m: Message, client: String) -> (profile: WorkspaceProfile, groupID: String?)? {
+        let visible = visibleProfiles(for: client, sessions: visibleSessions(for: client))
+        let profile = m.profile.map(WorkspaceProfile.init(rawValue:))
+        guard let groupID = m.groupID else {
+            let target = profile ?? .personal
+            return target == .personal || visible.contains(where: { $0.id == target.rawValue }) ? (target, nil) : nil
         }
+        let owner = self.profile(forGroup: groupID)
+        guard visible.contains(where: { $0.id == owner.rawValue && $0.groups.contains { $0.id == groupID } }),
+              profile == nil || profile == owner else { return nil }
+        return (owner, groupID)
     }
     private func forward(_ message: Message) {
         guard let session = message.sessionID else { return }
@@ -557,8 +594,18 @@ public final class HostController: ObservableObject {
         if m.type == "list" { publishSessions(to: client); return }
         if m.type == "create" {
             guard let id = m.sessionID, UUID(uuidString: id) != nil else { return }
-            guard access.canCreate(client: client), !sessions.contains(where: { $0.id == id }) else { deny(client); return }
-            guard let created = create(name: m.name ?? "Shell", id: id) else { return }
+            // A phone-chosen ID must be new: it may not adopt a session or its saved organization.
+            guard access.canCreate(client: client), !sessions.contains(where: { $0.id == id }), organization.sessions[id] == nil else { deny(client); return }
+            guard let placement = requestedPlacement(m, client: client) else {
+                sendError("El grupo o el perfil ya no existe en el Mac. Elige otro.", client: client); publishSessions(to: client); return
+            }
+            guard !atSessionLimit else { sendError("El Mac llegó a su límite de sesiones. Cierra alguna o cambia el límite en el Mac.", client: client); return }
+            guard let created = create(name: m.name ?? "Shell", id: id, profile: placement.profile, groupID: placement.groupID, local: false) else {
+                sendError("El Mac no pudo abrir la terminal.", client: client); return
+            }
+            if let start = placement.groupID.flatMap({ groupStarts[$0] }), start.directory != nil, startDirectory(start) == nil {
+                sendError("La carpeta del grupo no existe en el Mac. La terminal se abrió en tu carpeta personal.", client: client)
+            }
             access.created(client: client, session: created.id)
             record(.shared, client: client, session: created.id); publishSessions(); return
         }

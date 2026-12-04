@@ -60,12 +60,45 @@ final class RemoteModel: ObservableObject {
     @Published var lastHiddenSessionID: String?
     private let preferences: UserDefaults
     private var hiddenHostID: String?
-    var visibleSessions: [SessionInfo] { sessions.filter { !hiddenSessionIDs.contains($0.id) } }
+    var visibleSessions: [SessionInfo] { profileSessions.filter { !hiddenSessionIDs.contains($0.id) } }
+    /// Hidden sessions from every profile, so a hidden one can always be found again.
     var hiddenSessions: [SessionInfo] { sessions.filter { hiddenSessionIDs.contains($0.id) } }
+    /// Empty when the Mac predates profiles; the list then shows every session as before.
+    @Published private(set) var profiles: [ProfileInfo] = []
+    @Published private(set) var profileID: String?
+    var currentProfile: ProfileInfo? { profiles.first { $0.id == profileID } ?? profiles.first }
+    private var profileSessions: [SessionInfo] {
+        guard let currentProfile else { return sessions }
+        return sessions.filter { ($0.profile ?? "personal") == currentProfile.id }
+    }
+    /// Groups of the current profile in Mac order, including empty ones the Mac shares with creators.
+    var groups: [SessionGroup] {
+        if let currentProfile { return currentProfile.groups }
+        var seen: Set<String> = []
+        return visibleSessions.filter(\.running).compactMap(\.group).filter { seen.insert($0.id).inserted }
+    }
+    func profileName(_ profile: ProfileInfo) -> String {
+        switch profile.id {
+        case "personal": L10n.text("Personal")
+        case "work": L10n.text("Trabajo")
+        default: profile.name
+        }
+    }
+    func selectProfile(_ id: String) {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        profileID = id
+        if let hiddenHostID { preferences.set(id, forKey: "profile." + hiddenHostID) }
+    }
+    /// The group this phone last created a terminal in for that profile, while it still exists.
+    func lastGroupID(profile: String) -> String? {
+        guard let hiddenHostID, let id = preferences.string(forKey: "lastGroup.\(hiddenHostID).\(profile)") else { return nil }
+        return profiles.first { $0.id == profile }?.groups.contains { $0.id == id } == true ? id : nil
+    }
     func loadHiddenSessions(hostID: String) {
         hiddenHostID = hostID
         hiddenSessionIDs = Set(preferences.stringArray(forKey: "hiddenSessions." + hostID) ?? [])
         lastHiddenSessionID = nil
+        profileID = preferences.string(forKey: "profile." + hostID)
     }
     func hideSession(_ id: String) {
         guard sessions.contains(where: { $0.id == id }) else { return }
@@ -155,7 +188,7 @@ final class RemoteModel: ObservableObject {
         relay.onDisconnect = { [weak self] in
             guard let self else { return }
             let pendingInput = self.inputBuffer.hasPendingInput
-            self.clearTerminal(); self.sessions = []; self.canCreate = false; self.hostAvailable = false
+            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.hostAvailable = false
             if let failure = self.relay.failure {
                 self.diagnostic = self.relay.diagnostic
                 self.sessionNotice = [pendingInput ? self.sessionNotice : nil, failure].compactMap { $0 }.joined(separator: "\n")
@@ -258,7 +291,7 @@ final class RemoteModel: ObservableObject {
     func claim() { guard canClaim else { return }; scrollback.returnToLive(); loadingHistory = false; relay.send(Message("claim", sessionID: selected)); objectWillChange.send() }
     func release() { cancelInput(); if owner == credentials?.clientID { relay.send(Message("release", sessionID: selected)) }; owner = "" }
     func leave() { release(); selected = nil; ready = false; clearHistory() }
-    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; clearHistory() }
+    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; clearHistory() }
     func resize(_ size: TerminalSize) {
         viewport = size
         sendSize()
@@ -286,14 +319,34 @@ final class RemoteModel: ObservableObject {
         return m.sequence
     }
     func terminate() { guard canTerminate else { return }; relay.send(Message("terminate", sessionID: selected)) }
-    func create() { guard canCreate else { return }; var m = Message("create", sessionID: UUID().uuidString); m.name = L10n.format("Terminal %lld", sessions.count + 1); relay.send(m) }
+    /// The create request awaiting the Mac; its profile and group are remembered only once it is accepted.
+    private(set) var pendingCreate: Message?
+    func create(profile: String? = nil, groupID: String? = nil) {
+        guard canCreate else { return }
+        let request = createRequest(profile: profile, groupID: groupID)
+        pendingCreate = request; relay.send(request)
+    }
+    func createRequest(profile: String?, groupID: String?) -> Message {
+        var m = Message("create", sessionID: UUID().uuidString)
+        let count = sessions.filter { ($0.profile ?? "personal") == (profile ?? "personal") }.count
+        m.name = L10n.format("Terminal %lld", count + 1); m.profile = profile; m.groupID = groupID
+        return m
+    }
+    private func acceptPendingCreate() {
+        guard let request = pendingCreate, sessions.contains(where: { $0.id == request.sessionID }) else { return }
+        pendingCreate = nil
+        guard let profile = request.profile else { return }
+        selectProfile(profile)
+        if let hiddenHostID { preferences.set(request.groupID ?? "", forKey: "lastGroup.\(hiddenHostID).\(profile)") }
+    }
     private func receive(_ m: Message) {
         switch m.type {
         case "welcome": relay.send(Message("list"))
         case "hostOnline": hostAvailable = true; relay.send(Message("list"))
         case "hostOffline": clearHistory(); cancelInput(); hostAvailable = false; ready = false; owner = ""; status = L10n.text("El Mac no está disponible")
         case "sessions":
-            hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true
+            hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true; profiles = m.profiles ?? []
+            acceptPendingCreate()
             if let selected, !sessions.contains(where: { $0.id == selected }) {
                 clearTerminal(); self.selected = nil; sessionNotice = L10n.text("El Mac retiró el acceso a esta sesión.")
             } else if !canClaim { cancelInput(); owner = "" }
@@ -390,6 +443,7 @@ final class RemoteModel: ObservableObject {
                 if let index = sessions.firstIndex(where: { $0.id == selected }) { sessions[index].running = false }
             }
         case "error":
+            if m.sessionID == nil { pendingCreate = nil }
             if let index = sessions.firstIndex(where: { $0.id == m.sessionID }) { sessions[index].closing = false }
             if let sessionID = m.sessionID, sessionID == selected { viewportAck?.cancel(); viewportID = nil; loadingHistory = false; cancelInput(); ready = false; sessionNotice = m.message.map { L10n.text($0) } }
             else { error = m.message.map { L10n.text($0) } }

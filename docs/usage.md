@@ -91,8 +91,15 @@ after restarting AFK; their shell processes are not restored.
 A group can also set where its terminals start: a folder (empty means `~`) and a
 command typed once the prompt appears, such as `claude`, `codex` or `opencode`.
 Leaving the command returns to the shell. A new group starts from the folder and
-command chosen for the last group created. Sessions created from the iPhone are
-ungrouped, so they always open a plain shell in `~`.
+command chosen for the last group created.
+
+On iPhone, the list follows the same profiles (a switcher at the top remembers the last
+one) with ungrouped sessions first, then groups. **+** asks for the profile and group,
+starting from the current profile and the group you last used there; a group's empty row
+or its context menu creates a terminal right in it. A terminal created from the iPhone in
+a group runs that group's start command in its folder. A trusted iPhone sees every profile
+and group; any other iPhone, even one allowed to create sessions for a while, only sees the
+profiles and groups of the sessions shared with it, and can create there or in Personal.
 
 On Mac, use the profile tabs in the toolbar (or ⌘⌥← / ⌘⌥→, ⌃⌘1…9) to switch between
 **Personal**, **Work**, and custom profiles created with **+ → New profile…** in the

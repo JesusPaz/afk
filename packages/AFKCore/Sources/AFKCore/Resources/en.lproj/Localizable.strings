@@ -534,3 +534,11 @@
 "Activa el acceso remoto en Conexión." = "Turn on remote access in Connection.";
 "Acceso remoto" = "Remote access";
 "Apagado, AFK se desconecta del servidor y corta a todos los dispositivos. Tus terminales siguen abiertas. Solo se vuelve a activar desde este Mac." = "When off, AFK disconnects from the server and cuts off every device. Your terminals stay open. It can only be turned back on from this Mac.";
+"Grupo" = "Group";
+"Nueva terminal" = "New terminal";
+"Nueva terminal en este grupo" = "New terminal in this group";
+"No hay terminales en este perfil." = "No terminals in this profile.";
+"El grupo o el perfil ya no existe en el Mac. Elige otro." = "That group or profile no longer exists on the Mac. Choose another.";
+"El Mac llegó a su límite de sesiones. Cierra alguna o cambia el límite en el Mac." = "The Mac reached its session limit. Close one or change the limit on the Mac.";
+"El Mac no pudo abrir la terminal." = "The Mac couldn’t open the terminal.";
+"La carpeta del grupo no existe en el Mac. La terminal se abrió en tu carpeta personal." = "The group’s folder doesn’t exist on the Mac. The terminal opened in your home folder.";

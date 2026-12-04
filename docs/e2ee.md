@@ -253,10 +253,21 @@ queue. This is bounded input smoothing, not a local copy of application-owned hi
 
 ## Session organization metadata
 
-Optional session fields `group`, `context`, `closing` and `canRemove` preserve
-backward decoding. The host filters sessions before sending metadata; phones never
-receive a global group catalogue through this feature. IDs, not names, remain the
-authority for all actions. Reported titles are untrusted bounded plain text.
+Optional session fields `group`, `context`, `closing`, `canRemove` and `profile` preserve
+backward decoding. The host filters sessions before sending metadata. The optional
+`profiles` list (ID, name and groups in Mac order) goes in full, empty groups included,
+only to trusted devices. Every other device, including one with a temporary creation
+grant, receives only the profiles and groups its authorized sessions already reveal,
+plus Personal (without its groups) while it may create sessions.
+Group start folders and commands are not sent as metadata; they are visible in the
+output of sessions the phone can view. `create` may name a `profile` and/or `groupID`
+the device can already see: a group alone selects its profile, neither means Personal
+without a group, and anything else (missing, hidden from that device, or a group from
+another profile) is rejected with an error instead of starting the shell elsewhere. A
+phone-chosen session ID must be new to the Mac, including its saved organization.
+Creating in a group runs that group's configured start command in its folder, exactly
+as on the Mac; a missing folder or the session limit is reported back to the phone.
+IDs, not names, remain the authority for all actions. Reported titles are untrusted bounded plain text.
 `closeAndRemove` requires the existing explicit close permission and removes grants
 only after confirmed process exit. Legacy `terminate` retains its ended-row behavior;
 updated phones use it when the host lacks `canRemove`. Organization editing remains

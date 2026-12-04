@@ -97,6 +97,69 @@ import AFKCore
         XCTAssertTrue(model.hiddenSessions.isEmpty)
     }
 
+    func testSessionsFollowSelectedProfileAndRememberLastGroup() throws {
+        let suite = "AFKTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = RemoteModel(preferences: defaults)
+        model.loadHiddenSessions(hostID: "host")
+        let load = SessionGroup(name: "Load"), empty = SessionGroup(name: "Empty")
+        var home = SessionInfo(id: "home", name: "Home", running: true, owner: "", epoch: 0); home.profile = "personal"
+        var job = SessionInfo(id: "job", name: "Job", running: true, owner: "", epoch: 0); job.profile = "work"; job.group = load
+        var list = Message("sessions"); list.sessions = [home, job]; list.canCreate = true
+        list.profiles = [ProfileInfo(id: "personal", name: "Personal"), ProfileInfo(id: "work", name: "Trabajo", groups: [load, empty])]
+        model.relay.onMessage?(list)
+        XCTAssertEqual(model.currentProfile?.id, "personal")
+        XCTAssertEqual(model.visibleSessions.map(\.id), ["home"])
+        XCTAssertTrue(model.groups.isEmpty)
+        model.selectProfile("missing")
+        XCTAssertEqual(model.currentProfile?.id, "personal")
+        model.create(profile: "work", groupID: empty.id)
+        let pending = try XCTUnwrap(model.pendingCreate)
+        XCTAssertEqual(pending.name, "Terminal 2", "named after the sessions of its own profile")
+        XCTAssertEqual(model.currentProfile?.id, "personal", "nothing changes before the Mac accepts")
+        XCTAssertNil(model.lastGroupID(profile: "work"))
+        var rejected = Message("error"); rejected.message = "El grupo o el perfil ya no existe en el Mac. Elige otro."
+        model.relay.onMessage?(rejected)
+        XCTAssertNil(model.pendingCreate)
+        model.relay.onMessage?(list)
+        XCTAssertEqual(model.currentProfile?.id, "personal", "a rejected request leaves the profile alone")
+        model.error = nil
+        model.create(profile: "work", groupID: empty.id)
+        var created = SessionInfo(id: try XCTUnwrap(model.pendingCreate?.sessionID), name: "Terminal 2", running: true, owner: "", epoch: 0)
+        created.profile = "work"; created.group = empty
+        var accepted = list; accepted.sessions = [home, job, created]
+        model.relay.onMessage?(accepted)
+        XCTAssertNil(model.pendingCreate)
+        XCTAssertEqual(model.currentProfile?.id, "work", "the phone shows where the terminal went")
+        XCTAssertEqual(model.visibleSessions.map(\.id), ["job", created.id])
+        model.hideSession(created.id)
+        model.selectProfile("personal")
+        XCTAssertEqual(model.hiddenSessions.map(\.id), [created.id], "hidden sessions stay findable from any profile")
+        model.showSession(created.id); model.selectProfile("work")
+        model.relay.onMessage?(list)
+        XCTAssertEqual(model.groups.map(\.id), [load.id, empty.id], "empty groups keep the Mac order")
+        XCTAssertEqual(model.lastGroupID(profile: "work"), empty.id)
+        XCTAssertNil(model.lastGroupID(profile: "personal"))
+        let request = model.createRequest(profile: "work", groupID: load.id)
+        XCTAssertEqual(request.type, "create"); XCTAssertEqual(request.profile, "work"); XCTAssertEqual(request.groupID, load.id)
+
+        let reopened = RemoteModel(preferences: defaults)
+        reopened.loadHiddenSessions(hostID: "host")
+        reopened.relay.onMessage?(list)
+        XCTAssertEqual(reopened.currentProfile?.id, "work", "the last profile is remembered per Mac")
+        list.profiles = [ProfileInfo(id: "work", name: "Trabajo", groups: [load])]
+        reopened.relay.onMessage?(list)
+        XCTAssertNil(reopened.lastGroupID(profile: "work"), "a removed group is not offered again")
+
+        list.profiles = nil
+        reopened.relay.onMessage?(list)
+        XCTAssertEqual(reopened.visibleSessions.map(\.id), ["home", "job"], "older Macs list every session")
+        XCTAssertEqual(reopened.groups.map(\.id), [load.id])
+        model.suspend(); reopened.suspend()
+        XCTAssertTrue(model.profiles.isEmpty)
+    }
+
     func testLegacyHostDoesNotOfferRemoveOrLeaveSessionClosing() {
         let model = RemoteModel()
         var session = SessionInfo(id: "legacy", name: "Legacy", running: true, owner: "", epoch: 0)
