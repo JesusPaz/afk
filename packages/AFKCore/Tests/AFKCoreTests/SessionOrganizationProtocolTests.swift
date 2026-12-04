@@ -35,4 +35,17 @@ final class SessionOrganizationProtocolTests: XCTestCase {
         }
     }
 
+    func testProfilesAndCreatePlacementAreOptional() throws {
+        let legacy = try JSONDecoder().decode(Message.self, from: Data(#"{"type":"create","sessionID":"id","name":"Terminal 1"}"#.utf8))
+        XCTAssertNil(legacy.profile); XCTAssertNil(legacy.groupID); XCTAssertNil(legacy.profiles)
+        let group = SessionGroup(name: "Load", symbol: "diamond", color: "teal")
+        var list = Message("sessions")
+        var session = SessionInfo(id: "s", name: "Shell", running: true, owner: "local", epoch: 1)
+        session.profile = "work"; session.group = group
+        list.sessions = [session]; list.profiles = [ProfileInfo(id: "work", name: "Work", groups: [group]), ProfileInfo(id: "p", name: "Empty")]
+        let data = try JSONEncoder().encode(list)
+        let decoded = try JSONDecoder().decode(Message.self, from: data)
+        XCTAssertEqual(decoded.profiles, list.profiles)
+        XCTAssertEqual(decoded.sessions?.first?.profile, "work")
+    }
 }

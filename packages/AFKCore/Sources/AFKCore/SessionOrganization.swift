@@ -19,6 +19,14 @@ public struct SessionGroup: Codable, Identifiable, Equatable {
     }
 }
 
+/// A Mac profile as a phone sees it. Group start folders and commands never leave the Mac.
+public struct ProfileInfo: Codable, Identifiable, Equatable {
+    public var id: String
+    public var name: String
+    public var groups: [SessionGroup]
+    public init(id: String, name: String, groups: [SessionGroup] = []) { self.id = id; self.name = name; self.groups = groups }
+}
+
 public enum SessionMetadata {
     public static func clean(_ value: String?) -> String? {
         guard let value else { return nil }

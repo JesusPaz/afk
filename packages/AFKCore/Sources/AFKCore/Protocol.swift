@@ -13,6 +13,8 @@ public struct SessionInfo: Codable, Identifiable, Equatable {
     public var context: String?
     public var closing: Bool?
     public var canRemove: Bool?
+    /// The Mac profile this session belongs to; absent from hosts that predate profiles.
+    public var profile: String?
     public init(id: String, name: String, running: Bool, owner: String, epoch: UInt64) {
         self.id = id; self.name = name; self.running = running; self.owner = owner; self.epoch = epoch
     }
@@ -43,6 +45,11 @@ public struct Message: Codable {
     public var sessions: [SessionInfo]?
     public var inputAcknowledgements: Bool?
     public var canCreate: Bool?
+    /// Profiles and their groups in Mac order: every one for creators, otherwise only those holding a visible session.
+    public var profiles: [ProfileInfo]?
+    /// Where a `create` request puts the new session. Both absent means Personal, without a group.
+    public var profile: String?
+    public var groupID: String?
     public var message: String?
     public init(_ type: String, sessionID: String? = nil) { self.type = type; self.sessionID = sessionID }
 }

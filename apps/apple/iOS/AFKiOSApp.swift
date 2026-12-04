@@ -27,10 +27,23 @@ struct PhoneHome: View {
     @State private var showPair = false
     @State private var closeTarget: SessionInfo?
     @State private var collapsedGroupIDs: Set<String> = []
+    @State private var choosingNewTerminal = false
     private var activeSessions: [SessionInfo] { model.visibleSessions.filter(\.running) }
-    private var groups: [SessionGroup] {
-        var seen: Set<String> = []
-        return activeSessions.compactMap(\.group).filter { seen.insert($0.id).inserted }
+    private var groups: [SessionGroup] { model.groups }
+    private var profileBinding: Binding<String> {
+        Binding(get: { model.currentProfile?.id ?? "" }, set: { model.selectProfile($0) })
+    }
+    // Mirrors the Mac's profile tabs, which become a menu beyond four profiles.
+    @ViewBuilder private var profilePicker: some View {
+        let picker = Picker(L10n.text("Perfil"), selection: profileBinding) {
+            ForEach(model.profiles) { Text(model.profileName($0)).tag($0.id) }
+        }.accessibilityIdentifier("phone-profile")
+        if model.profiles.count > 4 { picker.pickerStyle(.menu) } else { picker.pickerStyle(.segmented) }
+    }
+    private func newTerminal() {
+        // Nothing to choose from, or a Mac too old to place it: create at once, as before.
+        if !model.profiles.isEmpty && (model.profiles.count > 1 || !groups.isEmpty) { choosingNewTerminal = true }
+        else { model.create(profile: model.currentProfile?.id) }
     }
     private func title(_ session: SessionInfo) -> String { session.name }
     @ViewBuilder private func sessionRow(_ session: SessionInfo, hidden: Bool = false) -> some View {
@@ -106,17 +119,24 @@ struct PhoneHome: View {
                                 }
                             }.padding(.vertical, 8)
                         }
+                        if model.profiles.count > 1 {
+                            Section { profilePicker }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        }
                         if let id = model.lastHiddenSessionID, let hidden = model.hiddenSessions.first(where: { $0.id == id }) {
                             Section {
                                 Text(L10n.format("Ocultaste %@ en este dispositivo", hidden.name)).font(.subheadline)
                                 Button(L10n.text("Deshacer")) { model.showSession(id) }
                             }
                         }
-                        if model.sessions.isEmpty || activeSessions.contains(where: { $0.group == nil }) {
+                        let profileEmpty = model.visibleSessions.isEmpty && groups.isEmpty
+                            && !model.hiddenSessions.contains { model.currentProfile == nil || ($0.profile ?? "personal") == model.currentProfile?.id }
+                        if profileEmpty || activeSessions.contains(where: { $0.group == nil }) {
                             Section {
                                 if model.sessions.isEmpty {
                                     Text(model.hostAvailable ? L10n.text("Comparte una sesión desde Dispositivos en tu Mac.") : L10n.text("Las sesiones aparecerán cuando tu Mac se conecte."))
                                         .foregroundStyle(.secondary).padding(.vertical, 8)
+                                } else if profileEmpty {
+                                    Text(L10n.text("No hay terminales en este perfil.")).foregroundStyle(.secondary).padding(.vertical, 8)
                                 }
                                 ForEach(activeSessions.filter { $0.group == nil }) { session in sessionRow(session) }
                             } header: { Text(L10n.text(groups.isEmpty ? "Tus sesiones" : "Sin grupo")) }
@@ -127,12 +147,27 @@ struct PhoneHome: View {
                                     get: { !collapsedGroupIDs.contains(group.id) },
                                     set: { if $0 { collapsedGroupIDs.remove(group.id) } else { collapsedGroupIDs.insert(group.id) } }
                                 )) {
-                                    ForEach(activeSessions.filter { $0.group?.id == group.id }) { session in sessionRow(session) }
+                                    let members = activeSessions.filter { $0.group?.id == group.id }
+                                    ForEach(members) { session in sessionRow(session) }
+                                    // Hidden sessions still live in the group on the Mac, so it is not empty.
+                                    if !(model.visibleSessions + model.hiddenSessions).contains(where: { $0.running && $0.group?.id == group.id }) {
+                                        if model.canCreate {
+                                            Button(L10n.text("Nueva terminal"), systemImage: "plus") { model.create(profile: model.currentProfile?.id, groupID: group.id) }
+                                                .disabled(!model.hostAvailable)
+                                        } else { Text(L10n.text("Sin terminales")).foregroundStyle(.secondary) }
+                                    }
                                 } label: {
                                     HStack {
                                         Label { Text(group.name) } icon: { SessionGroupMark(group: group) }.foregroundStyle(AFKStyle.groupColor(group.color))
                                         Spacer()
                                         Text(String(activeSessions.filter { $0.group?.id == group.id }.count)).foregroundStyle(.secondary)
+                                    }
+                                    .contextMenu {
+                                        if model.canCreate && !model.profiles.isEmpty {
+                                            Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
+                                                model.create(profile: model.currentProfile?.id, groupID: group.id)
+                                            }.disabled(!model.hostAvailable)
+                                        }
                                     }
                                 }
                             }
@@ -156,7 +191,7 @@ struct PhoneHome: View {
             .toolbar {
                 if model.linked {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(L10n.text("Nueva sesión"), systemImage: "plus") { model.create() }
+                        Button(L10n.text("Nueva sesión"), systemImage: "plus") { newTerminal() }
                             .disabled(!model.hostAvailable || !model.canCreate)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -176,11 +211,54 @@ struct PhoneHome: View {
                 Text([closeTarget?.group?.name, closeTarget?.name].compactMap { $0 }.joined(separator: " / ") + "\n" + L10n.text("Se detendrá la terminal. Su historial guardado se conservará."))
             }
             .sheet(isPresented: $showPair) { PairForm(model: model) }
+            .sheet(isPresented: $choosingNewTerminal) { NewTerminalForm(model: model) }
             .alert(L10n.text("No se pudo completar la acción"), isPresented: Binding(
                 get: { model.error != nil && !showPair },
                 set: { if !$0 { model.error = nil } }
             )) { Button(L10n.text("Aceptar")) { model.error = nil } } message: { Text(model.error ?? "") }
         }
+    }
+}
+
+/// Where a terminal created from the phone goes. Starts on the current profile and its last-used group.
+struct NewTerminalForm: View {
+    @ObservedObject var model: RemoteModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var profile: String
+    @State private var groupID: String?
+    init(model: RemoteModel) {
+        self.model = model
+        let profile = model.currentProfile?.id ?? ""
+        _profile = State(initialValue: profile)
+        _groupID = State(initialValue: model.lastGroupID(profile: profile))
+    }
+    private var groups: [SessionGroup] { model.profiles.first { $0.id == profile }?.groups ?? model.groups }
+    var body: some View {
+        NavigationStack {
+            Form {
+                if model.profiles.count > 1 {
+                    Picker(L10n.text("Perfil"), selection: $profile) {
+                        ForEach(model.profiles) { Text(model.profileName($0)).tag($0.id) }
+                    }
+                }
+                Picker(L10n.text("Grupo"), selection: $groupID) {
+                    Label { Text(L10n.text("Sin grupo")) } icon: { SessionGroupMark(group: nil) }.tag(String?.none)
+                    ForEach(groups) { group in
+                        Label { Text(group.name) } icon: { SessionGroupMark(group: group) }.tag(Optional(group.id))
+                    }
+                }.pickerStyle(.inline)
+            }
+            .onChange(of: profile) { _, next in groupID = model.lastGroupID(profile: next) }
+            .navigationTitle(L10n.text("Nueva terminal")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Cancelar")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.text("Crear")) {
+                        model.create(profile: profile.isEmpty ? nil : profile, groupID: groupID); dismiss()
+                    }.disabled(!model.hostAvailable || !model.canCreate).accessibilityIdentifier("create-terminal")
+                }
+            }
+        }.presentationDetents([.medium, .large])
     }
 }
 

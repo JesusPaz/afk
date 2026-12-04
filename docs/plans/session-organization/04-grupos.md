@@ -18,7 +18,7 @@ Eliminar grupo mueve sesiones a Sin grupo y permite deshacer: no termina ni ocul
 
 Group: ID estable, nombre, símbolo de catálogo acotado, color token y orden. SessionMetadata: groupID opcional, orden y alias. No duplicar sesiones para moverlas. Guardado atómico/versionado en Mac; si groupID queda huérfano, usar Sin grupo.
 
-iPhone muestra únicamente grupos con sesiones autorizadas y los cuenta según su propia visibilidad autorizada; no revelar nombres/conteos de grupos privados. Primera entrega permite editar desde Mac, no asumir que permiso de control de shell autoriza modificar organización global. Metadatos viajan por canal E2EE existente con campos opcionales y fallback para clientes antiguos.
+iPhone muestra únicamente grupos con sesiones autorizadas y los cuenta según su propia visibilidad autorizada; no revelar nombres/conteos de grupos privados. Excepción: un dispositivo de confianza recibe todos los perfiles y grupos, incluidos los vacíos, para elegir dónde crear una terminal. Un permiso temporal de creación no amplía esa visibilidad: permite crear en Personal o en un grupo que ya ve. Carpeta y comando de inicio no viajan como metadatos, aunque se ven en la salida de las sesiones visibles; crear en un grupo ejecuta su comando de inicio. Primera entrega permite editar desde Mac, no asumir que permiso de control de shell autoriza modificar organización global. Metadatos viajan por canal E2EE existente con campos opcionales y fallback para clientes antiguos.
 
 Persistir grupos tras reiniciar, pero no recrear shells automáticamente; grabaciones conservan referencia/nombre de grupo para consulta histórica. Un grupo vacío tras reinicio no representa una sesión restaurada.
 

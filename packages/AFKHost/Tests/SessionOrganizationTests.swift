@@ -281,6 +281,121 @@ final class SessionOrganizationTests: XCTestCase {
         let plain = try XCTUnwrap(reopened.create(groupID: "missing"))
         XCTAssertNil(plain.groupID)
     }
+    @MainActor func testTrustedRemoteCreateChoosesValidatedProfileAndGroup() async throws {
+        let suite = "afk-remote-create-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("afk-remote-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = HostController(preferences: preferences)
+        defer { host.shutdown() }
+        let custom = try XCTUnwrap(host.createProfile(name: "Clients"))
+        let work = try XCTUnwrap(host.createGroup(name: "Agents", profile: .work, start: GroupStart(directory: folder.path, command: "printf REMOTE_; printf START")))
+        let secretPath = "/private/afk-secret-" + UUID().uuidString, secretCommand = "afk-secret-" + UUID().uuidString
+        let empty = try XCTUnwrap(host.createGroup(name: "Empty", profile: custom, start: GroupStart(directory: secretPath, command: secretCommand)))
+        let client = UUID().uuidString, reader = UUID().uuidString
+        for id in [client, reader] { var connect = Message("clientConnected"); connect.clientID = id; host.receive(connect) }
+        host.access.setTrustedClients([client])
+        func create(profile: String?, groupID: String?, id: String = UUID().uuidString) -> HostSession? {
+            var m = Message("create", sessionID: id); m.clientID = client
+            m.profile = profile; m.groupID = groupID; host.receive(m)
+            return host.sessions.first { $0.id == id }
+        }
+        let text = String(decoding: try JSONEncoder().encode(host.sessionsMessage(for: client)), as: UTF8.self)
+        XCTAssertTrue(text.contains("Empty"))
+        XCTAssertFalse(text.contains(secretPath), "start folders are not sent as metadata")
+        XCTAssertFalse(text.contains(secretCommand), "start commands are not sent as metadata")
+
+        let legacy = try XCTUnwrap(create(profile: nil, groupID: nil))
+        XCTAssertEqual(legacy.profile, .personal); XCTAssertNil(legacy.groupID)
+        let plain = try XCTUnwrap(create(profile: custom.rawValue, groupID: nil))
+        XCTAssertEqual(plain.profile, custom); XCTAssertNil(plain.groupID)
+        let grouped = try XCTUnwrap(create(profile: "work", groupID: work.id))
+        XCTAssertEqual(grouped.profile, .work); XCTAssertEqual(grouped.groupID, work.id)
+        XCTAssertEqual(grouped.lease.owner, "local", "creating does not hand over typing")
+        var output = ""
+        _ = grouped.feed.observe { events, _ in
+            for event in events { if let data = event.data { output += String(decoding: data, as: UTF8.self) } }
+        }
+        for _ in 0..<330 where !output.contains("REMOTE_START") { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertTrue(output.contains("REMOTE_START"), "a phone-created terminal starts like the group's Mac terminals")
+        let count = host.sessions.count
+        XCTAssertNil(create(profile: "personal", groupID: work.id), "the group belongs to another profile")
+        XCTAssertNil(create(profile: nil, groupID: "missing"))
+        XCTAssertNil(create(profile: "missing", groupID: nil))
+        XCTAssertEqual(host.sessions.count, count)
+
+        let catalog = host.visibleProfiles(for: client, sessions: host.visibleSessions(for: client))
+        XCTAssertEqual(catalog.map(\.id), ["personal", "work", custom.rawValue])
+        XCTAssertEqual(catalog.last?.name, "Clients")
+        XCTAssertEqual(catalog.last?.groups.map(\.id), [empty.id], "trusted devices also see empty groups")
+        XCTAssertEqual(host.visibleSessions(for: client).first { $0.id == grouped.id }?.profile, "work")
+        let inEmpty = try XCTUnwrap(create(profile: nil, groupID: empty.id))
+        XCTAssertEqual(inEmpty.profile, custom, "a group alone picks its profile")
+        XCTAssertNil(host.error, "a phone's missing folder is reported to the phone, not to this Mac")
+        XCTAssertTrue(host.visibleProfiles(for: reader, sessions: host.visibleSessions(for: reader)).isEmpty)
+        host.access.set(client: reader, session: grouped.id, level: .readOnly, duration: 60)
+        let shared = host.visibleProfiles(for: reader, sessions: host.visibleSessions(for: reader))
+        XCTAssertEqual(shared.map(\.id), ["work"], "readers only learn what their sessions reveal")
+        XCTAssertEqual(shared.first?.groups.map(\.id), [work.id])
+        host.access.setTrustedClients([])
+        XCTAssertTrue(host.visibleProfiles(for: client, sessions: host.visibleSessions(for: client)).isEmpty, "the catalogue goes with trust")
+
+        // After a restart, a saved session ID cannot be reused to inherit its old placement.
+        let reopened = HostController(preferences: preferences)
+        defer { reopened.shutdown() }
+        var connect = Message("clientConnected"); connect.clientID = client; reopened.receive(connect)
+        reopened.access.setTrustedClients([client])
+        var reuse = Message("create", sessionID: grouped.id); reuse.clientID = client; reopened.receive(reuse)
+        XCTAssertTrue(reopened.sessions.isEmpty)
+    }
+    @MainActor func testTemporaryCreatorsOnlyCreateWhereTheyCanSee() throws {
+        let suite = "afk-remote-grant-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var uptime = 0.0
+        let host = HostController(preferences: preferences, access: RemoteAccess(uptime: { uptime }))
+        defer { host.shutdown() }
+        let shared = try XCTUnwrap(host.createGroup(name: "Shared", profile: .work))
+        let hidden = try XCTUnwrap(host.createGroup(name: "Hidden", profile: .work))
+        let other = try XCTUnwrap(host.createProfile(name: "Other"))
+        let known = try XCTUnwrap(host.create(profile: .work, groupID: shared.id))
+        let client = UUID().uuidString
+        var connect = Message("clientConnected"); connect.clientID = client; host.receive(connect)
+        func create(profile: String?, groupID: String?, id: String = UUID().uuidString) -> HostSession? {
+            var m = Message("create", sessionID: id); m.clientID = client
+            m.profile = profile; m.groupID = groupID; host.receive(m)
+            return host.sessions.first { $0.id == id }
+        }
+        XCTAssertNil(create(profile: "work", groupID: shared.id), "creating needs a creation grant")
+        XCTAssertTrue(host.accessEvents.contains { $0.kind == .denied })
+        XCTAssertEqual(host.sessions.count, 1)
+
+        host.access.setCreation(client: client, duration: 60)
+        host.access.set(client: client, session: known.id, level: .readOnly, duration: 60)
+        let catalog = host.visibleProfiles(for: client, sessions: host.visibleSessions(for: client))
+        XCTAssertEqual(catalog.map(\.id), ["personal", "work"], "a creation grant adds only Personal, where it can always create")
+        XCTAssertEqual(catalog.first?.groups, [])
+        XCTAssertEqual(catalog.last?.groups.map(\.id), [shared.id], "nor empty groups")
+        XCTAssertNil(create(profile: "work", groupID: hidden.id))
+        XCTAssertNil(create(profile: other.rawValue, groupID: nil))
+        _ = create(profile: nil, groupID: nil, id: known.id)
+        XCTAssertEqual(host.access.level(client: client, session: known.id), .readOnly, "cannot adopt an existing session")
+        XCTAssertEqual(host.sessions.count, 1)
+        XCTAssertEqual(try XCTUnwrap(create(profile: "work", groupID: shared.id)).groupID, shared.id)
+        XCTAssertEqual(try XCTUnwrap(create(profile: nil, groupID: nil)).profile, .personal)
+
+        preferences.set(host.sessions.count, forKey: HostController.sessionLimitKey)
+        let count = host.sessions.count
+        XCTAssertNil(create(profile: nil, groupID: nil), "the session limit applies to phones")
+        XCTAssertEqual(host.sessions.count, count)
+        preferences.removeObject(forKey: HostController.sessionLimitKey)
+
+        uptime = 61
+        XCTAssertFalse(host.sessionsMessage(for: client).canCreate ?? true)
+        XCTAssertNil(create(profile: nil, groupID: nil), "an expired grant creates nothing")
+    }
     @MainActor func testClosedSessionLeavesAtOnceAndResistantJobIsForced() async throws {
         let suite = "afk-close-" + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
