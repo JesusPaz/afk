@@ -54,6 +54,10 @@ or universally more secure than another product.
   counters/gauges, with no device labels, token values or terminal text.
 - iPhone backgrounding closes remote access and clears terminal display memory.
   No automatic links, OSC clipboard integration or remote configuration endpoint.
+- On the Mac, ⌘-click opens only `http`, `https` and `mailto` links from terminal
+  output in the default handler (`mailto` without its query, so output can't prefill
+  recipients or attachments). File URLs, paths and other schemes are ignored. An OSC 8
+  link's text can differ from its target; hovering shows the real URL before ⌘-click.
 
 ## Remaining boundaries
 
