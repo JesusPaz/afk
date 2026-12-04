@@ -384,7 +384,27 @@ final class TerminalCoordinator: NSObject, @preconcurrency TerminalViewDelegate 
         if motion.y < 0 && view.contentOffset.y + view.bounds.height >= view.contentSize.height - margin { feed.onHistoryEdge?(false) }
     }
     #endif
-    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        #if os(macOS)
+        // SwiftTerm only reports a link on ⌘-click; a plain click keeps selecting text.
+        if let url = Self.openableLink(link) { NSWorkspace.shared.open(url) }
+        #endif
+    }
+    /// Terminal output is untrusted, so only web and mail links leave the terminal.
+    /// File URLs and custom schemes could launch apps or scripts on this Mac.
+    static func openableLink(_ link: String) -> URL? {
+        guard let url = URL(string: link) ?? link.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:)),
+              let scheme = url.scheme?.lowercased() else { return nil }
+        switch scheme {
+        case "http", "https": return url.host?.isEmpty == false ? url : nil
+        // Only the address: a query could prefill cc, bcc or attachments in the mail client.
+        case "mailto":
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), !parts.path.isEmpty else { return nil }
+            parts.query = nil; parts.fragment = nil
+            return parts.url
+        default: return nil
+        }
+    }
     func clipboardCopy(source: TerminalView, content: Data) {}
     func clipboardRead(source: TerminalView) -> Data? { nil }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}

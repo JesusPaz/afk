@@ -218,5 +218,20 @@ final class TerminalLayoutTests: XCTestCase {
         XCTAssertEqual(terminal.getCursorLocation().x, cursor.x)
         XCTAssertEqual(terminal.getCursorLocation().y, cursor.y)
     }
+
+    @MainActor func testOnlyWebAndMailLinksOpen() {
+        for link in ["https://github.com/JesusPaz/afk/issues/61", "HTTP://example.com/a?b=c#d", "mailto:someone@example.com"] {
+            XCTAssertNotNil(TerminalCoordinator.openableLink(link), link)
+        }
+        for link in ["file:///Applications/Calculator.app", "/tmp/run.command", "~/notes.txt", "javascript:alert(1)",
+                     "ssh://host", "x-apple.systempreferences:com.apple.preference.security", "vscode://file/tmp/a",
+                     "smb://server/share", "https://", "http:/missing-host", "www.example.com", "", "not a url"] {
+            XCTAssertNil(TerminalCoordinator.openableLink(link), link)
+        }
+        XCTAssertEqual(TerminalCoordinator.openableLink("mailto:a@example.com?attach=/Users/me/.ssh/id_rsa&bcc=x@y.z")?.absoluteString,
+                       "mailto:a@example.com")
+        XCTAssertNil(TerminalCoordinator.openableLink("mailto:?body=hi"))
+        XCTAssertEqual(TerminalCoordinator.openableLink("https://example.com/100%/a b")?.host, "example.com")
+    }
 }
 #endif
