@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct AFKMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var keepAwake = KeepAwake()
+    @StateObject private var keepAwake = KeepAwake(folder: HostController.defaultAgentFolder)
     @AppStorage("keepAwakeMenuBar") private var keepAwakeMenuBar = true
     @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile, agentFolder: HostController.defaultAgentFolder)
     var body: some Scene {
@@ -142,10 +142,13 @@ private struct KeepAwakeSettings: View {
                     }
                 }
             }
+            Toggle(L10n.text("También mientras Claude Code trabaja"), isOn: $keepAwake.schedule.whileClaudeWorks)
+            Text(L10n.text("Cualquier Claude Code de este Mac, en AFK o no: el Mac sigue despierto mientras responde y vuelve a dormir cuando termina, aunque estés fuera del horario."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle(L10n.text("Mantener también la pantalla encendida"), isOn: $keepAwake.schedule.display)
             Toggle(L10n.text("Mostrar en la barra de menús"), isOn: $menuBar)
             Text(KeepAwakeMenu.status(keepAwake)).font(.callout)
-            Text(L10n.text("Fuera de este horario el Mac duerme como siempre. Con la tapa cerrada solo sigue despierto si está conectado a corriente y a una pantalla externa. Si usas Amphetamine, ya no hace falta."))
+            Text(L10n.text("Fuera de este horario el Mac duerme como siempre. Con la tapa cerrada solo sigue despierto si está conectado a corriente y a una pantalla externa. Si usas Amphetamine, ya no hace falta. Claude también puede cambiar estos ajustes: lo explica el README de la carpeta de agentes."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 460)
     }
@@ -159,6 +162,7 @@ private struct KeepAwakeSettings: View {
 private struct KeepAwakeMenu: View {
     @ObservedObject var keepAwake: KeepAwake
     static func status(_ keepAwake: KeepAwake) -> String {
+        if keepAwake.forClaude { return L10n.text("Despierto mientras Claude Code trabaja.") }
         guard keepAwake.awake else {
             return L10n.text(keepAwake.schedule.mode == .off ? "El Mac duerme como siempre." : "Fuera del horario: el Mac duerme como siempre.")
         }
@@ -172,6 +176,7 @@ private struct KeepAwakeMenu: View {
             Text(L10n.text("Siempre")).tag(KeepAwakeSchedule.Mode.always)
             Text(L10n.text("Horario laboral")).tag(KeepAwakeSchedule.Mode.workHours)
         }.pickerStyle(.inline)
+        Toggle(L10n.text("También mientras Claude Code trabaja"), isOn: $keepAwake.schedule.whileClaudeWorks)
         Toggle(L10n.text("Mantener también la pantalla encendida"), isOn: $keepAwake.schedule.display)
         Divider()
         SettingsLink { Text(L10n.text("Ajustes…")) }

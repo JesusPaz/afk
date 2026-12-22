@@ -43,7 +43,7 @@ final class KeepAwakeTests: XCTestCase {
         let suite = "afk-awake-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
-        let keepAwake = KeepAwake(preferences: preferences)
+        let keepAwake = KeepAwake(preferences: preferences, claudeWorking: { false })
         defer { keepAwake.stop() }
         XCTAssertFalse(keepAwake.awake)
         XCTAssertEqual(ours(), 0)
@@ -52,10 +52,66 @@ final class KeepAwakeTests: XCTestCase {
         XCTAssertEqual(ours(), 1)
         keepAwake.schedule.display = true
         XCTAssertEqual(ours(), 2, "The display assertion joins the system one")
-        XCTAssertEqual(KeepAwake(preferences: preferences).schedule.mode, .always, "Saved")
+        XCTAssertEqual(KeepAwake(preferences: preferences, claudeWorking: { false }).schedule.mode, .always, "Saved")
         keepAwake.schedule.mode = .off
         XCTAssertFalse(keepAwake.awake)
         XCTAssertEqual(ours(), 0)
+    }
+    @MainActor func testStaysAwakeWhileClaudeWorksAndReleasesWhenItFinishes() throws {
+        let suite = "afk-awake-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var working = true
+        let keepAwake = KeepAwake(preferences: preferences, claudeWorking: { working })
+        defer { keepAwake.stop() }
+        XCTAssertFalse(keepAwake.awake, "Off unless asked")
+        keepAwake.schedule.whileClaudeWorks = true
+        XCTAssertTrue(keepAwake.awake); XCTAssertTrue(keepAwake.forClaude)
+        XCTAssertEqual(ours(), 1)
+        working = false; keepAwake.apply()
+        XCTAssertFalse(keepAwake.awake, "Claude finished: the Mac may sleep")
+        XCTAssertEqual(ours(), 0)
+    }
+
+    @MainActor func testClaudeChangesTheSettingsWithAFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("afk-awake-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let suite = "afk-awake-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let keepAwake = KeepAwake(preferences: preferences, folder: folder, claudeWorking: { false })
+        defer { keepAwake.stop() }
+        let file = folder.appendingPathComponent("keep-awake.json")
+        try Data(#"{"mode": "workHours", "start": "09:30", "end": "02:00", "days": ["sat", "sun"], "whileClaudeWorks": true}"#.utf8).write(to: file)
+        keepAwake.apply()
+        XCTAssertEqual(keepAwake.schedule.mode, .workHours)
+        XCTAssertEqual(keepAwake.schedule.start, 9 * 60 + 30)
+        XCTAssertEqual(keepAwake.schedule.end, 2 * 60)
+        XCTAssertEqual(keepAwake.schedule.weekdays, [1, 7])
+        XCTAssertTrue(keepAwake.schedule.whileClaudeWorks)
+        XCTAssertFalse(keepAwake.schedule.display, "Missing fields keep their value")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try Data(#"{"start": "25:00"}"#.utf8).write(to: file)
+        keepAwake.apply()
+        XCTAssertEqual(keepAwake.schedule.start, 9 * 60 + 30)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("keep-awake.json.rejected").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("keep-awake.error.txt").path))
+    }
+
+    func testAnyBusyClaudeOnlyCountsLiveProcesses() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("afk-claude-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ pid: Int32, _ status: String) throws {
+            try Data(#"{"pid": \#(pid), "status": "\#(status)"}"#.utf8).write(to: root.appendingPathComponent("\(pid).json"))
+        }
+        try write(getpid(), "idle")
+        XCTAssertFalse(ClaudeSession.anyBusy(root: root))
+        try write(99_999_999, "busy")
+        XCTAssertFalse(ClaudeSession.anyBusy(root: root), "A crashed Claude leaves its file behind")
+        try write(getpid(), "busy")
+        XCTAssertTrue(ClaudeSession.anyBusy(root: root))
     }
     /// AFK's assertions currently held by this process.
     private func ours() -> Int {

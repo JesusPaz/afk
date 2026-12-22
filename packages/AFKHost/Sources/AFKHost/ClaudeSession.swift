@@ -24,6 +24,16 @@ public struct ClaudeSession: Codable, Equatable {
     /// Whether the Claude Code process `pid` is still working on a reply.
     static func isBusy(pid: pid_t, root: URL = defaultRoot) -> Bool { file(pid: pid, root: root)?["status"] as? String == "busy" }
 
+    /// Whether any live Claude Code process on this Mac, in AFK or not, is working on a reply.
+    public static func anyBusy() -> Bool { anyBusy(root: defaultRoot) }
+    static func anyBusy(root: URL) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.prefix(256).contains { name in
+            guard name.hasSuffix(".json"), let pid = pid_t(name.dropLast(5)), pid > 0, kill(pid, 0) == 0 || errno == EPERM else { return false }
+            return isBusy(pid: pid, root: root)
+        }
+    }
+
     private static func file(pid: pid_t, root: URL) -> [String: Any]? {
         let file = root.appendingPathComponent("\(pid).json")
         guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int, size <= 64 * 1024,

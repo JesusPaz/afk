@@ -599,4 +599,7 @@
 "Fuera del horario: el Mac duerme como siempre." = "Outside work hours: the Mac sleeps as usual.";
 "El Mac se mantiene despierto." = "The Mac stays awake.";
 "Despierto hasta las %@." = "Awake until %@.";
-"Fuera de este horario el Mac duerme como siempre. Con la tapa cerrada solo sigue despierto si está conectado a corriente y a una pantalla externa. Si usas Amphetamine, ya no hace falta." = "Outside these hours the Mac sleeps as usual. With the lid closed it only stays awake on power with an external display. If you use Amphetamine, you no longer need it.";
+"Fuera de este horario el Mac duerme como siempre. Con la tapa cerrada solo sigue despierto si está conectado a corriente y a una pantalla externa. Si usas Amphetamine, ya no hace falta. Claude también puede cambiar estos ajustes: lo explica el README de la carpeta de agentes." = "Outside these hours the Mac sleeps as usual. With the lid closed it only stays awake on power with an external display. If you use Amphetamine, you no longer need it. Claude can change these settings too: the agent folder’s README explains how.";
+"También mientras Claude Code trabaja" = "Also while Claude Code is working";
+"Cualquier Claude Code de este Mac, en AFK o no: el Mac sigue despierto mientras responde y vuelve a dormir cuando termina, aunque estés fuera del horario." = "Any Claude Code on this Mac, in AFK or not: the Mac stays awake while it replies and sleeps again when it finishes, even outside work hours.";
+"Despierto mientras Claude Code trabaja." = "Awake while Claude Code works.";
