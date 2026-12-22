@@ -542,6 +542,7 @@ struct PhoneTerminal: View {
     @State private var draft = ""
     @State private var mirroredDraft = ""
     @State private var dictationPrefix = ""
+    @State private var sent: (text: String, at: Date)?
     @StateObject private var dictation = PhoneDictation()
     @FocusState private var typing: Bool
     @State private var composing = false
@@ -644,6 +645,11 @@ struct PhoneTerminal: View {
                     .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($typing).submitLabel(.send).onSubmit(sendDraft)
                     .onChange(of: draft) { _, next in
+                        // Keyboard dictation may commit the line it already sent once Enter cleared the field.
+                        if let sent, mirroredDraft.isEmpty, Date().timeIntervalSince(sent.at) < 3,
+                           TerminalLineEdit.isDictationEcho(next, of: sent.text) {
+                            draft = ""; return
+                        }
                         let plain = TerminalLineEdit.plain(next)
                         guard plain == next else { draft = plain; return }
                         let edit = TerminalLineEdit.bytes(from: mirroredDraft, to: next)
@@ -704,6 +710,7 @@ struct PhoneTerminal: View {
     private func send(_ bytes: String) { releaseDraft(); model.input(Data(bytes.utf8)) }
     private func sendDraft() {
         // The text is already on the terminal line; Enter runs it and the field starts over.
+        if !mirroredDraft.isEmpty { sent = (mirroredDraft, Date()) }
         releaseDraft(); model.input(Data("\r".utf8))
     }
     /// Leaves whatever is on the terminal line there and stops mirroring it.

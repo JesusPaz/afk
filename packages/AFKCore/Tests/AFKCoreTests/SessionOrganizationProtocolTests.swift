@@ -2,6 +2,15 @@ import XCTest
 @testable import AFKCore
 
 final class SessionOrganizationProtocolTests: XCTestCase {
+    func testClosingSelectsTheNeighborInTheDirectionOfTravel() {
+        let order = ["a", "b", "c"]
+        XCTAssertEqual(SessionNeighbor.pick(after: "b", in: order, forward: true), "c")
+        XCTAssertEqual(SessionNeighbor.pick(after: "b", in: order, forward: false), "a")
+        XCTAssertEqual(SessionNeighbor.pick(after: "c", in: order, forward: true), "b")
+        XCTAssertEqual(SessionNeighbor.pick(after: "a", in: order, forward: false), "b")
+        XCTAssertNil(SessionNeighbor.pick(after: "a", in: ["a"], forward: true))
+        XCTAssertNil(SessionNeighbor.pick(after: "x", in: order, forward: true))
+    }
     func testLegacySessionListDecodesWithoutOrganizationOrRemovalCapability() throws {
         let data = Data(#"{"type":"sessions","sessions":[{"id":"old","name":"Terminal 1","running":true,"owner":"local","epoch":1}]}"#.utf8)
         let message = try JSONDecoder().decode(Message.self, from: data)

@@ -40,3 +40,14 @@ public enum SessionMetadata {
         return bounded.isEmpty ? nil : bounded
     }
 }
+
+public enum SessionNeighbor {
+    /// What to select once `removed` leaves the sidebar `order`: the next terminal in the
+    /// direction the user last moved, or the one on the other side at either end.
+    public static func pick(after removed: String, in order: [String], forward: Bool) -> String? {
+        guard let index = order.firstIndex(of: removed) else { return nil }
+        let below = order.indices.contains(index + 1) ? order[index + 1] : nil
+        let above = order.indices.contains(index - 1) ? order[index - 1] : nil
+        return forward ? below ?? above : above ?? below
+    }
+}
