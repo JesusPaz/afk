@@ -31,6 +31,12 @@ public final class HostController: ObservableObject {
     @Published public private(set) var groupProfiles: [String: WorkspaceProfile] = [:]
     @Published public private(set) var customProfiles: [String: String] = [:]
     @Published public private(set) var groupStarts: [String: GroupStart] = [:]
+    @Published public private(set) var agents: [ScheduledAgent] = []
+    // The session each agent last opened, so a run that is still going is never started twice.
+    private var agentSessions: [String: String] = [:]
+    private var agentsStarting: Set<String> = []
+    private let agentInbox: AgentInbox?
+    public static var defaultAgentFolder: URL { AgentInbox.defaultFolder }
     public var profiles: [WorkspaceProfile] {
         [.personal, .work] + customProfiles.keys.sorted().map { WorkspaceProfile(rawValue: $0) }
     }
@@ -41,6 +47,7 @@ public final class HostController: ObservableObject {
         var groupProfiles: [String: WorkspaceProfile]?
         var customProfiles: [String: String]?
         var groupStarts: [String: GroupStart]?
+        var agents: [ScheduledAgent]?
         /// When this was last changed, to pick the newer of preferences and the restore file.
         var saved: Date?
     }
@@ -81,6 +88,9 @@ public final class HostController: ObservableObject {
     // Saved terminals not reopened yet: over the session limit, or not reached. Kept for next launch.
     private var unrestored: [RestoreState.Session] = []
     private(set) var pendingStarts: [String: (directory: URL?, command: String?)] = [:]
+    // Conversations being resumed, still saved until Claude Code reports them again (or a minute passes),
+    // so a second restart right away does not lose them.
+    private var resuming: [String: (session: ClaudeSession, ticks: Int)] = [:]
     private(set) var restoreTask: Task<Void, Never>?
     // Changes when AFK launches, so phones know a session id now names a new shell.
     private let hostEpoch = UUID().uuidString
@@ -103,8 +113,10 @@ public final class HostController: ObservableObject {
     private var statusSubscription: AnyCancellable?
 
     /// `restoreFile` records the open terminals so `restoreSessions()` can reopen them; nil keeps nothing.
-    public init(preferences: UserDefaults = .standard, access: RemoteAccess? = nil, historyDirectory: URL? = nil, restoreFile: URL? = nil) {
+    /// `agentFolder` is where Claude Code drops agent files; nil reads none.
+    public init(preferences: UserDefaults = .standard, access: RemoteAccess? = nil, historyDirectory: URL? = nil, restoreFile: URL? = nil, agentFolder: URL? = nil) {
         self.historyDirectory = historyDirectory
+        agentInbox = agentFolder.map(AgentInbox.init)
         self.restoreFile = restoreFile
         self.preferences = preferences
         let state = restoreFile.flatMap(RestoreState.load)
@@ -112,6 +124,7 @@ public final class HostController: ObservableObject {
         if let saved = RestoreState.newer(file: state?.organization, preferences: stored), saved.version == 1 {
             organization = saved; groups = saved.groups; groupProfiles = saved.groupProfiles ?? [:]
             customProfiles = saved.customProfiles ?? [:]; groupStarts = saved.groupStarts ?? [:]
+            agents = saved.agents ?? []
         }
         // Without a valid file nothing reopens: preferences cannot say which shells were open.
         restoreQueue = state?.sessions ?? []
@@ -145,7 +158,7 @@ public final class HostController: ObservableObject {
     @discardableResult
     /// `local` is false for phone requests: their missing-folder notice goes to the phone, not to this Mac.
     public func create(name: String = "Shell", id: String = UUID().uuidString, profile: WorkspaceProfile = .personal, groupID: String? = nil, local: Bool = true,
-                       directory: URL? = nil, deferStart: Bool = false) -> HostSession? {
+                       directory: URL? = nil, deferStart: Bool = false, run: String? = nil) -> HostSession? {
         guard profiles.contains(profile) else { return nil }
         let groupID = groups.contains(where: { $0.id == groupID }) ? groupID : nil
         if let existing = sessions.first(where: { $0.id == id }) { return existing }
@@ -174,7 +187,7 @@ public final class HostController: ObservableObject {
         // A reopened session's own folder wins over its group's.
         let directory = directory ?? startDirectory(start)
         // A command meant for a folder that is gone would run somewhere else: open a plain shell.
-        let command = start?.directory != nil && startDirectory(start) == nil ? nil : start?.command
+        let command = start?.directory != nil && startDirectory(start) == nil ? nil : run ?? start?.command
         if local, directory == nil, let path = start?.directory { error = L10n.format("La carpeta %@ no existe. La terminal se abrió en tu carpeta personal.", path) }
         sessions.append(session); persistOrganization()
         if deferStart { pendingStarts[id] = (directory, command) } else { session.start(directory: directory, command: command) }
@@ -200,10 +213,13 @@ public final class HostController: ObservableObject {
             let metadata = organization.sessions[item.id]
             let groupID = metadata?.groupID.flatMap { id in groups.contains { $0.id == id } ? id : nil }
             let start = groupID.flatMap { groupStarts[$0] }
-            let directory = RestoreState.directory(saved: item.directory, groupFolder: start?.directory, hasCommand: start?.command != nil)
+            // A Claude Code conversation resumes in its own folder instead of running the group's command.
+            let claude = item.claude?.valid.flatMap { RestoreState.directory(saved: $0.directory, groupFolder: nil) != nil ? $0 : nil }
+            let directory = claude?.directory ?? RestoreState.directory(saved: item.directory, groupFolder: start?.directory, hasCommand: start?.command != nil)
             let profile = metadata?.profile.flatMap { profiles.contains($0) ? $0 : nil } ?? .personal
             // On another failure create shows why; the terminal stays saved for the next launch.
             guard create(id: item.id, profile: profile, groupID: groupID, directory: directory.map { URL(fileURLWithPath: $0) }, deferStart: true) != nil else { continue }
+            if let claude { pendingStarts[item.id]?.command = claude.resumeCommand; resuming[item.id] = (claude, 0) }
             unrestored.removeAll { $0.id == item.id }
         }
         if limited {
@@ -273,7 +289,8 @@ public final class HostController: ObservableObject {
         // Ended and closing sessions stay closed.
         let open = sessions.filter { $0.running && !$0.closing && !removalRequested.contains($0.id) }
         let state = RestoreState(organization: organization, sessions: Array((open.map {
-            RestoreState.Session(id: $0.id, directory: $0.lastDirectory ?? pendingStarts[$0.id]?.directory?.path)
+            RestoreState.Session(id: $0.id, directory: $0.lastDirectory ?? pendingStarts[$0.id]?.directory?.path,
+                                 claude: $0.claudeSession ?? resuming[$0.id]?.session)
         } + unrestored).prefix(Self.sessionLimitRange.upperBound)))
         guard let data = try? JSONEncoder().encode(state) else { return }
         // Best effort: preferences still keep the organization if this write fails.
@@ -302,6 +319,7 @@ public final class HostController: ObservableObject {
         organization.groupProfiles = groupProfiles
         organization.customProfiles = customProfiles
         organization.groupStarts = groupStarts
+        organization.agents = agents
         let previous = organization.sessions
         organization.sessions = Dictionary(uniqueKeysWithValues: sessions.map {
             ($0.id, Metadata(label: $0.userLabel, groupID: $0.groupID, hidden: $0.isHidden, profile: $0.profile))
@@ -617,12 +635,115 @@ public final class HostController: ObservableObject {
         for session in sessions {
             if ticks % 3 == 0 { session.feed.history?.synchronizeInBackground() }
             if session.running && session.refreshDirectory() { moved = true }
+            if ticks % 3 == 0 && session.running && session.refreshClaudeSession() { moved = true }
+            if let item = resuming[session.id] {
+                if session.claudeSession != nil || item.ticks >= 60 || !session.running { resuming.removeValue(forKey: session.id); moved = true }
+                else { resuming[session.id]?.ticks += 1 }
+            }
             let owner = session.lease.owner
             if owner != "local" && !owner.isEmpty && access.level(client: owner, session: session.id) != .control { session.release(owner) }
             session.expireControl()
         }
         if !expired.isEmpty { publishSessions() }
         if moved { scheduleRestoreSave() }
+        if ticks % 5 == 0 { readAgentInbox() }
+        if ticks % 15 == 0 { runDueAgents() }
+    }
+    // MARK: Scheduled agents
+
+    /// Adds or replaces an agent. False when it cannot run as given or its group is gone.
+    @discardableResult public func saveAgent(_ agent: ScheduledAgent) -> Bool {
+        guard var agent = agent.cleaned, groups.contains(where: { $0.id == agent.groupID }) else { return false }
+        if let index = agents.firstIndex(where: { $0.id == agent.id }) {
+            // Editing never makes a past time run at once.
+            agent.lastRun = agents[index].lastRun; agent.lastResult = agents[index].lastResult
+            if agent.time != agents[index].time || agent.weekdays != agents[index].weekdays { agent.lastRun = Date() }
+            agents[index] = agent
+        } else {
+            guard agents.count < 32 else { return false }
+            agents.append(agent)
+        }
+        organizationChanged(); return true
+    }
+    public func deleteAgent(id: String) { agents.removeAll { $0.id == id }; agentSessions.removeValue(forKey: id); organizationChanged() }
+    /// The session the agent opened last, while it is still open.
+    public func agentSession(_ id: String) -> HostSession? {
+        agentSessions[id].flatMap { session in sessions.first { $0.id == session && $0.running && !removalRequested.contains($0.id) } }
+    }
+    /// Runs the agent now, outside its schedule; its next scheduled time is unchanged.
+    public func runAgent(id: String) { launchAgent(id: id, at: Date()) }
+    func runDueAgents(now: Date = Date()) {
+        for agent in agents { if let slot = agent.due(now: now) { launchAgent(id: agent.id, at: slot) } }
+    }
+    private func finishAgent(_ id: String, _ result: ScheduledAgent.RunResult, at time: Date? = nil) {
+        guard let index = agents.firstIndex(where: { $0.id == id }) else { return }
+        if let time { agents[index].lastRun = max(agents[index].lastRun ?? .distantPast, time) }
+        agents[index].lastResult = result; organizationChanged()
+    }
+    private func launchAgent(id: String, at slot: Date) {
+        guard let agent = agents.first(where: { $0.id == id }), !agentsStarting.contains(id) else { return }
+        // A slot counts as run once tried, so a failure never retries every few seconds.
+        // The last run's conversation may stay open for you to read; only one still working blocks a new run.
+        guard agentSession(id).map({ !$0.busy && $0.startCommand == nil }) ?? true else { finishAgent(id, .stillRunning, at: slot); return }
+        guard groups.contains(where: { $0.id == agent.groupID }), !atSessionLimit else { finishAgent(id, .failed, at: slot); return }
+        finishAgent(id, agent.lastResult ?? .started, at: slot)
+        guard let precheck = agent.precheck else { openAgentSession(agent); return }
+        agentsStarting.insert(id)
+        let directory = startDirectory(groupStarts[agent.groupID]) ?? FileManager.default.homeDirectoryForCurrentUser
+        Task { [weak self] in
+            let passed = await Self.runPrecheck(precheck, directory: directory)
+            guard let self else { return }
+            self.agentsStarting.remove(id)
+            guard let agent = self.agents.first(where: { $0.id == id }) else { return }
+            if passed { self.openAgentSession(agent) } else { self.finishAgent(id, .nothingToDo) }
+        }
+    }
+    private func openAgentSession(_ agent: ScheduledAgent) {
+        let conversation = UUID().uuidString.lowercased()
+        let directory = startDirectory(groupStarts[agent.groupID])
+        guard let session = create(name: agent.name, profile: profile(forGroup: agent.groupID), groupID: agent.groupID,
+                                   directory: directory, run: agent.command(session: conversation)) else { finishAgent(agent.id, .failed); return }
+        agentSessions[agent.id] = session.id
+        finishAgent(agent.id, .started)
+    }
+    /// Adds what Claude Code left in the agent folder and refreshes its README.
+    func readAgentInbox() {
+        guard let inbox = agentInbox else { return }
+        for file in inbox.pending() {
+            guard let request = inbox.read(file) else { inbox.reject(file, .unreadable); continue }
+            switch AgentInbox.agent(from: request, groups: groups, existing: agents) {
+            case .failure(let reason): inbox.reject(file, reason)
+            case .success(let agent):
+                if saveAgent(agent) { inbox.accept(file) } else { inbox.reject(file, .full) }
+            }
+        }
+        inbox.writeReadme(AgentInbox.readme(folder: inbox.folder, groups: groups, agents: agents))
+    }
+    /// Opens Claude Code in a group to help write an agent into the agent folder. Nil without that folder.
+    @discardableResult public func draftAgent(groupID: String?, description: String?, local: Bool = true) -> HostSession? {
+        guard let inbox = agentInbox else { return nil }
+        readAgentInbox()
+        let groupID = groups.contains(where: { $0.id == groupID }) ? groupID : nil
+        let wish = description.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces) }
+            .flatMap { $0.isEmpty ? nil : String($0.prefix(1000)) }
+        let command = "claude " + ScheduledAgent.quoted(AgentInbox.draftPrompt(folder: inbox.folder, description: wish))
+        return create(name: L10n.text("Nuevo agente"), profile: groupID.map(profile(forGroup:)) ?? .personal, groupID: groupID, local: local,
+                      directory: groupID.flatMap { startDirectory(groupStarts[$0]) }, run: command)
+    }
+    /// Exit 0 within the timeout passes. Its output is discarded: AFK never keeps terminal contents.
+    nonisolated static func runPrecheck(_ command: String, directory: URL) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+            process.arguments = ["-lc", command]
+            process.currentDirectoryURL = directory
+            process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("AFK_") && $0.key != "DATABASE_URL" }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+            process.terminationHandler = { continuation.resume(returning: $0.terminationReason == .exit && $0.terminationStatus == 0) }
+            do { try process.run() } catch { continuation.resume(returning: false); return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + ScheduledAgent.precheckTimeout) { if process.isRunning { process.terminate() } }
+        }
     }
     func visibleSessions(for client: String) -> [SessionInfo] {
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($0.element.id, $0.offset) })
@@ -656,6 +777,8 @@ public final class HostController: ObservableObject {
     func sessionsMessage(for client: String) -> Message {
         var m = Message("sessions"); m.sessions = visibleSessions(for: client); m.clientID = client; m.hostEpoch = hostEpoch
         m.canCreate = access.canCreate(client: client)
+        // Agents run unattended, so only devices you trust with everything see or change them.
+        if access.isTrusted(client) { m.canManageAgents = true; m.agents = agents }
         m.profiles = visibleProfiles(for: client, sessions: m.sessions ?? [])
         return m
     }
@@ -747,6 +870,7 @@ public final class HostController: ObservableObject {
             access.created(client: client, session: created.id)
             record(.shared, client: client, session: created.id); publishSessions(); return
         }
+        if ["saveAgent", "deleteAgent", "runAgent", "draftAgent"].contains(m.type) { receiveAgent(m, client: client); return }
         guard let session = sessions.first(where: { $0.id == m.sessionID }), access.level(client: client, session: session.id) != .none else { deny(client); return }
         if ["claim", "renew", "input", "resize"].contains(m.type), access.level(client: client, session: session.id) != .control { deny(client, session: session.id); return }
         if ["terminate", "closeAndRemove"].contains(m.type), !access.canClose(client: client, session: session.id) { deny(client, session: session.id); return }
@@ -813,6 +937,36 @@ public final class HostController: ObservableObject {
             session.resize(TerminalSize(columns: columns, rows: rows), client: client, epoch: epoch, sequence: sequence)
         case "terminate": session.terminate()
         case "closeAndRemove": closeAndRemove(id: session.id)
+        case "move":
+            // Same rule as agents: organizing is for trusted devices, which already see every group.
+            guard access.isTrusted(client), !session.closing else { deny(client, session: session.id); return }
+            if let groupID = m.groupID {
+                guard groups.contains(where: { $0.id == groupID }) else {
+                    sendError("El grupo o el perfil ya no existe en el Mac. Elige otro.", client: client); publishSessions(to: client); return
+                }
+                moveSession(id: session.id, groupID: groupID)
+            } else {
+                session.groupID = nil
+                moveSession(id: session.id, profile: m.profile.map(WorkspaceProfile.init(rawValue:)).flatMap { profiles.contains($0) ? $0 : nil } ?? session.profile)
+            }
+        default: break
+        }
+    }
+    private func receiveAgent(_ m: Message, client: String) {
+        guard access.isTrusted(client) else { deny(client); return }
+        switch m.type {
+        case "saveAgent":
+            guard var agent = m.agent, UUID(uuidString: agent.id) != nil else { return }
+            // The phone cannot backdate a schedule into running at once.
+            if !agents.contains(where: { $0.id == agent.id }) { agent.created = Date(); agent.lastRun = nil; agent.lastResult = nil }
+            if !saveAgent(agent) { sendError("El Mac no pudo guardar el agente. Revisa el grupo y la instrucción.", client: client); publishSessions(to: client) }
+        case "deleteAgent":
+            if let id = m.agentID { deleteAgent(id: id) }
+        case "runAgent":
+            if let id = m.agentID { runAgent(id: id) }
+        case "draftAgent":
+            guard !atSessionLimit else { sendError("El Mac llegó a su límite de sesiones. Cierra alguna o cambia el límite en el Mac.", client: client); return }
+            if draftAgent(groupID: m.groupID, description: m.message, local: false) == nil { sendError("El Mac no pudo abrir la terminal.", client: client) }
         default: break
         }
     }

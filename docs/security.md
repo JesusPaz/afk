@@ -58,6 +58,20 @@ or universally more secure than another product.
   output in the default handler (`mailto` without its query, so output can't prefill
   recipients or attachments). File URLs, paths and other schemes are ignored. An OSC 8
   link's text can differ from its target; hovering shows the real URL before ⌘-click.
+- Reopening a terminal after a restart types `claude --resume <id>` only when Claude
+  Code's own session file for that terminal's foreground process gave a UUID id and
+  an absolute folder without newlines. Anything else reopens a plain shell.
+- Scheduled agents run your own Claude Code with your Claude Code permissions. Their
+  prompt is one line, single-quoted for the shell; a precheck runs as you with a
+  120-second limit, its output discarded and `AFK_*`/`DATABASE_URL` removed from its
+  environment. Only trusted devices see, change, run or delete agents, or move
+  sessions between groups; temporary grants never do.
+- The agent folder (`~/Library/Application Support/AFK/Agents`) accepts JSON files
+  from anything running as your user, which could already change AFK's preferences.
+  Files are bounded (16 files, 16 KiB each), rejections are written as fixed text, and
+  the README listing prompts and prechecks is owner-only.
+- Keep awake holds the same idle-sleep assertions as `caffeinate`; it never changes
+  `pmset` or needs administrator rights.
 
 ## Remaining boundaries
 

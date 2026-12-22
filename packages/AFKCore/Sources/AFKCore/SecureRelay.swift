@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import LocalAuthentication
+import Security
 import OSLog
 import NIOSSL
 
@@ -393,8 +394,11 @@ public struct SecurePhoneConnection: Codable {
             guard let self, self.transport === transport else { return }
             self.connectionFailed(error)
         }
+        // Pairing waits for a person on the Mac. Reconnecting does not: a dead network path after
+        // the phone wakes must fail fast and retry instead of looking stuck for a minute.
+        let limit: Duration = saved.invitation == nil ? Self.reconnectTimeout : .seconds(60)
         timeout = Task { [weak self, weak transport] in
-            try? await Task.sleep(for: .seconds(60)); guard !Task.isCancelled, let self, self.transport === transport else { return }; self.connectionFailed(URLError(.timedOut))
+            try? await Task.sleep(for: limit); guard !Task.isCancelled, let self, self.transport === transport else { return }; self.connectionFailed(URLError(.timedOut))
         }
         Task { [weak self, weak transport] in
             guard let transport else { return }
@@ -413,6 +417,18 @@ public struct SecurePhoneConnection: Codable {
         nextProbe = now + 30; probeDeadline = now + 10
         // Existing hosts answer list over the authenticated device channel.
         send(Message("list"))
+    }
+    nonisolated static let reconnectTimeout: Duration = .seconds(20)
+    /// Failures that clear up by themselves, such as Face ID cancelled by the system while the app was
+    /// still coming to the front or the keychain still locked, are retried; a person cancelling is not.
+    nonisolated static func isRetryable(_ error: Error) -> Bool {
+        if let secure = error as? SecureError { return secure == .disconnected }
+        if let tls = error as? NIOSSLError { return tls == .uncleanShutdown }
+        if let authentication = error as? LAError { return [.systemCancel, .appCancel, .notInteractive].contains(authentication.code) }
+        if error is PeerProtocolGate.Failure { return false }
+        let status = error as NSError
+        if status.domain == NSOSStatusErrorDomain { return status.code == Int(errSecInteractionNotAllowed) }
+        return true
     }
     func connectionFailed(_ error: Error) {
         connectionError = error
@@ -439,9 +455,7 @@ public struct SecurePhoneConnection: Codable {
         self.diagnostic = diagnostic
         Logger(subsystem: "app.afk", category: "connection").error("\(diagnostic, privacy: .public)")
         disconnect(failure: message)
-        if let secure = error as? SecureError { retryable = secure == .disconnected }
-        else if let tls = error as? NIOSSLError { retryable = tls == .uncleanShutdown }
-        else { retryable = !(error is LAError) && !(error is PeerProtocolGate.Failure) && (error as NSError).domain != NSOSStatusErrorDomain }
+        retryable = Self.isRetryable(error)
     }
     public func disconnect() { disconnect(failure: nil) }
     private func disconnect(failure: String?) {

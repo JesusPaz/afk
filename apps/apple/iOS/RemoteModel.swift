@@ -159,6 +159,9 @@ final class RemoteModel: ObservableObject {
     private var retryDelay: TimeInterval = 2
     private var nextConnectionAttempt: TimeInterval = 0
     @Published var canCreate = false
+    /// Only for devices the Mac trusts with everything: they organize sessions and manage agents.
+    @Published private(set) var canManageAgents = false
+    @Published private(set) var agents: [ScheduledAgent] = []
     var selectedInfo: SessionInfo? { sessions.first { $0.id == selected } }
     var terminalStatus: String {
         if !hostAvailable { return L10n.text("Sin conexión. Reintenta para continuar.") }
@@ -189,7 +192,7 @@ final class RemoteModel: ObservableObject {
         relay.onDisconnect = { [weak self] in
             guard let self else { return }
             let pendingInput = self.inputBuffer.hasPendingInput
-            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.hostAvailable = false
+            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.canManageAgents = false; self.agents = []; self.hostAvailable = false
             if let failure = self.relay.failure {
                 self.diagnostic = self.relay.diagnostic
                 self.sessionNotice = [pendingInput ? self.sessionNotice : nil, failure].compactMap { $0 }.joined(separator: "\n")
@@ -292,7 +295,7 @@ final class RemoteModel: ObservableObject {
     func claim() { guard canClaim else { return }; scrollback.returnToLive(); loadingHistory = false; relay.send(Message("claim", sessionID: selected)); objectWillChange.send() }
     func release() { cancelInput(); if owner == credentials?.clientID { relay.send(Message("release", sessionID: selected)) }; owner = "" }
     func leave() { release(); selected = nil; ready = false; clearHistory() }
-    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; clearHistory() }
+    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; canManageAgents = false; agents = []; clearHistory() }
     func resize(_ size: TerminalSize) {
         viewport = size
         sendSize()
@@ -333,6 +336,25 @@ final class RemoteModel: ObservableObject {
         m.name = L10n.format("Terminal %lld", count + 1); m.profile = profile; m.groupID = groupID
         return m
     }
+    /// Every group this phone sees, in Mac order, for choosing where a session or agent goes.
+    var allGroups: [SessionGroup] { profiles.isEmpty ? groups : profiles.flatMap(\.groups) }
+    var canMoveSessions: Bool { canManageAgents && hostAvailable }
+    /// No group keeps the session in `profile`, or in its own profile when that is nil.
+    func move(_ session: String, groupID: String?, profile: String? = nil) {
+        guard canMoveSessions else { return }
+        var m = Message("move", sessionID: session); m.groupID = groupID; m.profile = profile; relay.send(m)
+    }
+    func saveAgent(_ agent: ScheduledAgent) {
+        guard canManageAgents else { return }
+        var m = Message("saveAgent"); m.agent = agent; relay.send(m)
+    }
+    func deleteAgent(_ id: String) { guard canManageAgents else { return }; var m = Message("deleteAgent"); m.agentID = id; relay.send(m) }
+    func runAgent(_ id: String) { guard canManageAgents else { return }; var m = Message("runAgent"); m.agentID = id; relay.send(m) }
+    /// Opens Claude Code on the Mac to write the agent with you; the session shows up in the list.
+    func draftAgent(groupID: String?, description: String) {
+        guard canManageAgents else { return }
+        var m = Message("draftAgent"); m.groupID = groupID; m.message = description; relay.send(m)
+    }
     private func acceptPendingCreate() {
         guard let request = pendingCreate, sessions.contains(where: { $0.id == request.sessionID }) else { return }
         pendingCreate = nil
@@ -347,6 +369,7 @@ final class RemoteModel: ObservableObject {
         case "hostOffline": clearHistory(); cancelInput(); hostAvailable = false; ready = false; owner = ""; status = L10n.text("El Mac no está disponible")
         case "sessions":
             hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true; profiles = m.profiles ?? []
+            canManageAgents = m.canManageAgents == true; agents = m.agents ?? []
             acceptPendingCreate()
             // The Mac relaunched: the same session id now names a new shell, so start over.
             if let next = m.hostEpoch {
