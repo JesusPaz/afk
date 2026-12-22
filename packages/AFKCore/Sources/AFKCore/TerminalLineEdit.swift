@@ -18,4 +18,12 @@ public enum TerminalLineEdit {
         }
         return text
     }
+    /// iOS dictation can commit its final text into the field after Enter already sent and
+    /// cleared it. That late commit is the sent line again, give or take case, spacing and
+    /// punctuation; typing it once more would run the command twice.
+    public static func isDictationEcho(_ text: String, of sent: String) -> Bool {
+        func letters(_ value: String) -> String { String(value.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) }
+        let text = letters(text), sent = letters(sent)
+        return !text.isEmpty && (sent.hasPrefix(text) || text.hasPrefix(sent))
+    }
 }

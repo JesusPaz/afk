@@ -23,4 +23,11 @@ final class TerminalLineEditTests: XCTestCase {
     func testSmartPunctuationBecomesShellText() {
         XCTAssertEqual(TerminalLineEdit.plain("git log —oneline && echo “hi” ‘x’"), "git log --oneline && echo \"hi\" 'x'")
     }
+    func testDictationEchoAfterSendIsRecognized() {
+        XCTAssertTrue(TerminalLineEdit.isDictationEcho("hola mundo", of: "hola mundo"))
+        XCTAssertTrue(TerminalLineEdit.isDictationEcho("Hola mundo.", of: "hola mundo"))
+        XCTAssertTrue(TerminalLineEdit.isDictationEcho("hola mundo como", of: "hola mundo"))
+        XCTAssertFalse(TerminalLineEdit.isDictationEcho("ls -la", of: "hola mundo"))
+        XCTAssertFalse(TerminalLineEdit.isDictationEcho(" ", of: "hola mundo"))
+    }
 }

@@ -465,6 +465,8 @@ struct MacWorkspace: View {
     @State private var showingSwitcher = false
     @State private var pendingSelection: String?
     @State private var lastSelection: [WorkspaceProfile: String] = [:]
+    // Direction of the last ⌘⌥↑/↓, so closing a terminal lands on the next one that way.
+    @State private var movingDown = true
 
     // Sidebar order: ungrouped sessions first, then groups.
     private var navigationOrder: [HostSession] {
@@ -502,6 +504,7 @@ struct MacWorkspace: View {
         let order = navigationStops
         guard !order.isEmpty else { return }
         let current = order.firstIndex { $0.tag == selected } ?? (offset > 0 ? -1 : order.count)
+        movingDown = offset > 0
         open(order[(current + offset + order.count) % order.count])
     }
     private var navigation: WorkspaceNavigation {
@@ -550,13 +553,18 @@ struct MacWorkspace: View {
     private func group(for session: HostSession) -> SessionGroup? {
         host.groups.first { $0.id == session.groupID }
     }
+    private func selectNeighbor(of session: HostSession) {
+        guard selected == session.id else { return }
+        selected = SessionNeighbor.pick(after: session.id, in: navigationOrder.map(\.id), forward: movingDown)
+        if selected == nil { emptyTitle = session.name }
+    }
     private func hide(_ session: HostSession) {
-        if selected == session.id { selected = nil; emptyTitle = session.name }
+        selectNeighbor(of: session)
         host.setHidden(id: session.id, hidden: true)
         lastHidden = session
     }
     private func remove(_ session: HostSession) {
-        if selected == session.id { selected = nil; emptyTitle = session.name }
+        selectNeighbor(of: session)
         if forceClosing { host.forceClose(id: session.id) }
         else if session.running { host.closeAndRemove(id: session.id) }
         else { host.removeEnded(id: session.id) }
