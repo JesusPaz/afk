@@ -28,6 +28,7 @@ struct PhoneHome: View {
     @State private var closeTarget: SessionInfo?
     @State private var collapsedGroupIDs: Set<String> = []
     @State private var choosingNewTerminal = false
+    @State private var showAgents = false
     private var activeSessions: [SessionInfo] { model.visibleSessions.filter(\.running) }
     private var groups: [SessionGroup] { model.groups }
     private var profileBinding: Binding<String> {
@@ -64,6 +65,7 @@ struct PhoneHome: View {
         .contextMenu {
             if hidden { Button(L10n.text("Mostrar"), systemImage: "eye") { model.showSession(session.id) } }
             else { Button(L10n.text("Ocultar en este dispositivo"), systemImage: "eye.slash") { model.hideSession(session.id) } }
+            if model.canMoveSessions && session.running { SessionMoveMenu(model: model, session: session) }
             Button(model.closeActionTitle(session), role: .destructive) {
                 if session.running { closeTarget = session } else { model.closeSession(session.id) }
             }.disabled(!model.canCloseSession(session))
@@ -161,6 +163,12 @@ struct PhoneHome: View {
                                         Label { Text(group.name) } icon: { SessionGroupMark(group: group) }.foregroundStyle(AFKStyle.groupColor(group.color))
                                         Spacer()
                                         Text(String(activeSessions.filter { $0.group?.id == group.id }.count)).foregroundStyle(.secondary)
+                                        if model.canCreate && !model.profiles.isEmpty {
+                                            Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
+                                                model.create(profile: model.currentProfile?.id, groupID: group.id)
+                                            }
+                                            .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!model.hostAvailable)
+                                        }
                                     }
                                     .contextMenu {
                                         if model.canCreate && !model.profiles.isEmpty {
@@ -182,7 +190,7 @@ struct PhoneHome: View {
                                 DisclosureGroup(L10n.format("Ocultas (%lld)", model.hiddenSessions.count)) {
                                     ForEach(model.hiddenSessions) { session in sessionRow(session, hidden: true) }
                                 }
-                            } footer: { Text(L10n.text("Ocultar no detiene la terminal. Los grupos se organizan en el Mac.")) }
+                            } footer: { Text(L10n.text(model.canManageAgents ? "Ocultar no detiene la terminal." : "Ocultar no detiene la terminal. Los grupos se organizan en el Mac.")) }
                         }
                     }
                 }
@@ -196,6 +204,9 @@ struct PhoneHome: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            if model.canManageAgents {
+                                Button(L10n.text("Agentes"), systemImage: "clock.arrow.circlepath") { showAgents = true }
+                            }
                             Button(L10n.text("Reconectar"), systemImage: "arrow.clockwise") { model.reconnect() }
                             Button(L10n.text("Vincular otro Mac…"), systemImage: "plus") { showPair = true }
                         } label: { Label(L10n.text("Opciones"), systemImage: "ellipsis.circle") }
@@ -212,10 +223,190 @@ struct PhoneHome: View {
             }
             .sheet(isPresented: $showPair) { PairForm(model: model) }
             .sheet(isPresented: $choosingNewTerminal) { NewTerminalForm(model: model) }
+            .sheet(isPresented: $showAgents) { PhoneAgents(model: model) }
             .alert(L10n.text("No se pudo completar la acción"), isPresented: Binding(
                 get: { model.error != nil && !showPair },
                 set: { if !$0 { model.error = nil } }
             )) { Button(L10n.text("Aceptar")) { model.error = nil } } message: { Text(model.error ?? "") }
+        }
+    }
+}
+
+/// Moves a running session to another group, or out of one, as dragging it does on the Mac.
+struct SessionMoveMenu: View {
+    @ObservedObject var model: RemoteModel
+    let session: SessionInfo
+    var body: some View {
+        Menu {
+            if model.profiles.count > 1 {
+                ForEach(model.profiles) { profile in
+                    Section(model.profileName(profile)) { choices(profile.groups, profile: profile.id) }
+                }
+            } else { choices(model.allGroups, profile: session.profile) }
+        } label: { Label(L10n.text("Mover a grupo"), systemImage: "folder") }
+    }
+    @ViewBuilder private func choices(_ groups: [SessionGroup], profile: String?) -> some View {
+        let here = session.group == nil && (profile == nil || session.profile == profile)
+        Button { model.move(session.id, groupID: nil, profile: profile) } label: {
+            Label(L10n.text("Sin grupo"), systemImage: here ? "checkmark" : "tray")
+        }.disabled(here)
+        ForEach(groups) { group in
+            Button { model.move(session.id, groupID: group.id) } label: {
+                Label(group.name, systemImage: session.group?.id == group.id ? "checkmark" : group.symbol)
+            }.disabled(session.group?.id == group.id)
+        }
+    }
+}
+
+/// The Mac's scheduled agents, for devices it trusts with everything.
+struct PhoneAgents: View {
+    @ObservedObject var model: RemoteModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing: ScheduledAgent?
+    @State private var drafting = false
+    @State private var deleting: ScheduledAgent?
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button(L10n.text("Crear con Claude"), systemImage: "sparkles") { drafting = true }
+                    Button(L10n.text("Nuevo agente"), systemImage: "plus") {
+                        editing = ScheduledAgent(name: "", groupID: model.allGroups.first?.id ?? "", prompt: "", time: 7 * 60)
+                    }.disabled(model.allGroups.isEmpty)
+                } footer: {
+                    if model.allGroups.isEmpty { Text(L10n.text("Crea primero un grupo: el agente corre en su carpeta.")) }
+                }
+                Section {
+                    if model.agents.isEmpty { Text(L10n.text("Todavía no hay agentes.")).foregroundStyle(.secondary) }
+                    ForEach(model.agents) { agent in
+                        Button { editing = agent } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(agent.name).foregroundStyle(agent.enabled ? .primary : .secondary)
+                                Text(agent.summary(group: model.allGroups.first { $0.id == agent.groupID })).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            Button(L10n.text("Eliminar"), systemImage: "trash", role: .destructive) { deleting = agent }
+                            Button(L10n.text("Ejecutar ahora"), systemImage: "play") { model.runAgent(agent.id) }.tint(.accentColor)
+                        }
+                        .contextMenu {
+                            Button(L10n.text("Ejecutar ahora"), systemImage: "play") { model.runAgent(agent.id) }
+                            Button(L10n.text(agent.enabled ? "Pausar" : "Activar"), systemImage: agent.enabled ? "pause" : "play.circle") {
+                                var changed = agent; changed.enabled.toggle(); model.saveAgent(changed)
+                            }
+                            Button(L10n.text("Eliminar"), systemImage: "trash", role: .destructive) { deleting = agent }
+                        }
+                    }
+                } footer: {
+                    Text(L10n.text("Abren una terminal en su grupo a la hora indicada y le dan a Claude Code tu instrucción. Míralas o toma el control desde el Mac o el iPhone. Solo corren con el Mac despierto y AFK abierto; lo que se pierda corre una vez al volver, hasta 6 horas después."))
+                }
+            }
+            .disabled(!model.hostAvailable)
+            .navigationTitle(L10n.text("Agentes")).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Listo")) { dismiss() } } }
+            .sheet(item: $editing) { PhoneAgentEditor(model: model, agent: $0) }
+            .sheet(isPresented: $drafting) { PhoneAgentDraft(model: model) { dismiss() } }
+            .confirmationDialog(L10n.text("¿Eliminar este agente?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+                Button(L10n.text("Eliminar"), role: .destructive) { if let deleting { model.deleteAgent(deleting.id) }; deleting = nil }
+            } message: { Text(deleting?.name ?? "") }
+        }
+    }
+}
+
+struct PhoneAgentEditor: View {
+    @ObservedObject var model: RemoteModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var agent: ScheduledAgent
+    @State private var time: Date
+    @State private var precheck: String
+    private let isNew: Bool
+    init(model: RemoteModel, agent: ScheduledAgent) {
+        self.model = model; isNew = !model.agents.contains { $0.id == agent.id }
+        _agent = State(initialValue: agent); _precheck = State(initialValue: agent.precheck ?? "")
+        _time = State(initialValue: Calendar.current.date(byAdding: .minute, value: agent.time, to: Calendar.current.startOfDay(for: Date())) ?? Date())
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(L10n.text("Nombre"), text: $agent.name)
+                Picker(L10n.text("Grupo"), selection: $agent.groupID) {
+                    ForEach(model.allGroups) { group in Text(group.name).tag(group.id) }
+                }
+                Section(L10n.text("Instrucción para Claude")) {
+                    TextField(L10n.text("Sigue agentes/revision-k8s.md del vault"), text: $agent.prompt, axis: .vertical).lineLimit(3...8)
+                }
+                Section {
+                    DatePicker(L10n.text("Hora"), selection: $time, displayedComponents: .hourAndMinute)
+                    HStack(spacing: 4) {
+                        ForEach(Array(Calendar.current.veryShortWeekdaySymbols.enumerated()), id: \.offset) { index, symbol in
+                            let on = agent.weekdays.contains(index + 1)
+                            Button(symbol) { if on { agent.weekdays.remove(index + 1) } else { agent.weekdays.insert(index + 1) } }
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .background(on ? Color.accentColor.opacity(0.2) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                Section {
+                    TextField(L10n.text("Comprobación previa (opcional)"), text: $precheck, prompt: Text("kubectl get --raw /readyz"))
+                        .font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Toggle(L10n.text("Activo"), isOn: $agent.enabled)
+                } footer: {
+                    Text(L10n.text("La comprobación corre en la carpeta del grupo; Claude solo arranca si termina bien, así un día sin nada que hacer no gasta. Claude usa los permisos de tu configuración de Claude Code."))
+                }
+            }
+            .navigationTitle(L10n.text(isNew ? "Nuevo agente" : "Editar agente")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Cancelar")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.text("Guardar")) { model.saveAgent(edited); dismiss() }.disabled(edited.cleaned == nil || !model.hostAvailable)
+                }
+            }
+        }
+    }
+    private var edited: ScheduledAgent {
+        var value = agent
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        value.time = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        // The phone's field wraps; the Mac types the prompt as one line.
+        value.prompt = agent.prompt.split(whereSeparator: \.isNewline).joined(separator: " ")
+        value.precheck = precheck
+        return value
+    }
+}
+
+/// Opens Claude Code on the Mac to write the agent with you, in a new session you can open from the list.
+struct PhoneAgentDraft: View {
+    @ObservedObject var model: RemoteModel
+    let opened: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var wish = ""
+    @State private var groupID: String?
+    init(model: RemoteModel, opened: @escaping () -> Void) {
+        self.model = model; self.opened = opened; _groupID = State(initialValue: model.allGroups.first?.id)
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L10n.text("Revisa el cluster k8s cada mañana y resume lo que falle"), text: $wish, axis: .vertical).lineLimit(3...8)
+                } header: { Text(L10n.text("Qué debe hacer")) }
+                Picker(L10n.text("Grupo"), selection: $groupID) {
+                    Text(L10n.text("Sin grupo")).tag(String?.none)
+                    ForEach(model.allGroups) { group in Text(group.name).tag(Optional(group.id)) }
+                }
+                Section {} footer: {
+                    Text(L10n.text("Abre una terminal con Claude Code en la carpeta del grupo. Te preguntará lo que falte y guardará el agente; aparece aquí cuando AFK lo acepta."))
+                }
+            }
+            .navigationTitle(L10n.text("Crear agente con Claude")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Cancelar")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.text("Abrir Claude")) { model.draftAgent(groupID: groupID, description: wish); dismiss(); opened() }
+                        .disabled(!model.hostAvailable)
+                }
+            }
         }
     }
 }
@@ -396,6 +587,7 @@ struct PhoneTerminal: View {
                         }
                         Button(L10n.text("Pasar a solo lectura"), systemImage: "eye") { model.release() }
                     }
+                    if model.canMoveSessions && running { SessionMoveMenu(model: model, session: currentSession) }
                     Button(L10n.text("Reconectar"), systemImage: "arrow.clockwise") { model.reconnect() }
                     Button(L10n.text("Ocultar en este dispositivo"), systemImage: "eye.slash") { model.hideSession(session.id); dismiss() }
                     Button(model.closeActionTitle(currentSession), role: .destructive) {

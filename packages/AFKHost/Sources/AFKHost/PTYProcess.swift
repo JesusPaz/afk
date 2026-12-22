@@ -57,6 +57,12 @@ final class PTYProcess {
         return fd >= 0
     }
     func canAccept(_ count: Int) -> Bool { fd >= 0 && count <= 64 * 1024 - pending.count }
+    /// The process group in the foreground of the terminal when it is not the shell's own, such as a running `claude`.
+    var foregroundJob: pid_t? {
+        guard fd >= 0, pid > 0 else { return nil }
+        let group = tcgetpgrp(fd)
+        return group > 0 && group != getpgid(pid) ? group : nil
+    }
     /// The shell's working directory, read from the kernel; shells need not announce it.
     var currentDirectory: String? {
         guard pid > 0 else { return nil }

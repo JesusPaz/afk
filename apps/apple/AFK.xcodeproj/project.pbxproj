@@ -15,8 +15,10 @@
 		484CA0C1868293207CA9CB6D /* AFKCore in Frameworks */ = {isa = PBXBuildFile; productRef = E0C5707EAE57110C1F97AC75 /* AFKCore */; };
 		4B0CBB103490E1FB957AC6FE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 297527FDAE95DA286547CF13 /* PrivacyInfo.xcprivacy */; };
 		51B449514D199D847262FE34 /* AFKiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E6DB50FCA2DDBA2DD681F1E /* AFKiOSApp.swift */; };
+		62ED2CDC82E21C3EA7360DC9 /* AgentSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B14E3E4D49EB41354DA2FA /* AgentSummary.swift */; };
 		6987DE6B8D9C9B64D431EC45 /* PhoneHistoryScrollTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F936685B6CD830332D99BC13 /* PhoneHistoryScrollTests.swift */; };
 		6A4B53CA356E39A490089E47 /* AFKStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698C80A5D33B4AF366CD17E2 /* AFKStyle.swift */; };
+		6D11E2D185B3CC2C72EF0DA4 /* AgentSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B14E3E4D49EB41354DA2FA /* AgentSummary.swift */; };
 		777B060D3748EDFB382083AE /* RemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A042047838ADFF74D1C2190F /* RemoteModel.swift */; };
 		7B87A794DDB217236DD9FA45 /* AFKStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698C80A5D33B4AF366CD17E2 /* AFKStyle.swift */; };
 		8B8C32B9A85509F6DBA1188F /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A449C7DA07D591BACF5EC9C /* TerminalSurface.swift */; };
@@ -32,6 +34,7 @@
 		DAD7322A8C497C552F0587DA /* AFKHost in Frameworks */ = {isa = PBXBuildFile; productRef = 77E64D94D0EE1B7E12461043 /* AFKHost */; };
 		DBE6511E051D7A38832C320E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2936EED41201275C4F3F7A9C /* Assets.xcassets */; };
 		E17632CE05859969690D54AE /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = E8637D12C0FF5B9B2E297EB7 /* SwiftTerm */; };
+		F1AF08D2078B389A00CB1ACA /* AgentSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B14E3E4D49EB41354DA2FA /* AgentSummary.swift */; };
 		FEF457834C0FF10669FA775D /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A449C7DA07D591BACF5EC9C /* TerminalSurface.swift */; };
 /* End PBXBuildFile section */
 
@@ -40,14 +43,15 @@
 		297527FDAE95DA286547CF13 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		301D83775D53C12D40FC8F84 /* RemoteAccessModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAccessModelTests.swift; sourceTree = "<group>"; };
 		3659A90D84B5D40561878665 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		39B517748F7DA1251B3E4506 /* afk-agents */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "afk-agents"; path = ../..; sourceTree = SOURCE_ROOT; };
 		3B0623D814CAE8F07A803060 /* AFKMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFKMacApp.swift; sourceTree = "<group>"; };
+		47B14E3E4D49EB41354DA2FA /* AgentSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSummary.swift; sourceTree = "<group>"; };
 		6396319D54F8A29292B6DB77 /* AFKiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AFKiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		698C80A5D33B4AF366CD17E2 /* AFKStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFKStyle.swift; sourceTree = "<group>"; };
 		6E6DB50FCA2DDBA2DD681F1E /* AFKiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFKiOSApp.swift; sourceTree = "<group>"; };
 		82B5B78BEEC4EE98394CDA04 /* AFKiOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AFKiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		89360DF106C05327402362E2 /* TerminalLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLayoutTests.swift; sourceTree = "<group>"; };
 		8A449C7DA07D591BACF5EC9C /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
-		8BAB24EA52B5BA421B0939BA /* afk */ = {isa = PBXFileReference; lastKnownFileType = folder; name = afk; path = ../..; sourceTree = SOURCE_ROOT; };
 		A042047838ADFF74D1C2190F /* RemoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteModel.swift; sourceTree = "<group>"; };
 		D1D4FD9296786FA7ADAFD791 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		D9C968A4CA3174B4C0121CA6 /* AFKMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AFKMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -102,7 +106,7 @@
 		31DAB8CEDF86625AA7B83C66 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				8BAB24EA52B5BA421B0939BA /* afk */,
+				39B517748F7DA1251B3E4506 /* afk-agents */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -140,6 +144,7 @@
 			isa = PBXGroup;
 			children = (
 				698C80A5D33B4AF366CD17E2 /* AFKStyle.swift */,
+				47B14E3E4D49EB41354DA2FA /* AgentSummary.swift */,
 				8A449C7DA07D591BACF5EC9C /* TerminalSurface.swift */,
 			);
 			path = Shared;
@@ -295,6 +300,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7B87A794DDB217236DD9FA45 /* AFKStyle.swift in Sources */,
+				6D11E2D185B3CC2C72EF0DA4 /* AgentSummary.swift in Sources */,
 				6987DE6B8D9C9B64D431EC45 /* PhoneHistoryScrollTests.swift in Sources */,
 				D6E974B50E2C88C6417433AA /* RemoteAccessModelTests.swift in Sources */,
 				BBDFB960EDE85A2BE185226D /* RemoteModel.swift in Sources */,
@@ -309,6 +315,7 @@
 			files = (
 				9619F9D975B8977348B3B39F /* AFKMacApp.swift in Sources */,
 				6A4B53CA356E39A490089E47 /* AFKStyle.swift in Sources */,
+				62ED2CDC82E21C3EA7360DC9 /* AgentSummary.swift in Sources */,
 				309A3E6234AFDED8DC3BE85F /* TerminalSurface.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -319,6 +326,7 @@
 			files = (
 				351F0487D5C08C42C5DCD08D /* AFKStyle.swift in Sources */,
 				51B449514D199D847262FE34 /* AFKiOSApp.swift in Sources */,
+				F1AF08D2078B389A00CB1ACA /* AgentSummary.swift in Sources */,
 				777B060D3748EDFB382083AE /* RemoteModel.swift in Sources */,
 				8B8C32B9A85509F6DBA1188F /* TerminalSurface.swift in Sources */,
 			);

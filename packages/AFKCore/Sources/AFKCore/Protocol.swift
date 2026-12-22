@@ -53,6 +53,11 @@ public struct Message: Codable {
     public var message: String?
     /// Changes each time the Mac app launches; a session id may then name a new shell.
     public var hostEpoch: String?
+    /// Sent only to trusted devices, which may add, change, run and delete scheduled agents.
+    public var canManageAgents: Bool?
+    public var agents: [ScheduledAgent]?
+    public var agent: ScheduledAgent?
+    public var agentID: String?
     public init(_ type: String, sessionID: String? = nil) { self.type = type; self.sessionID = sessionID }
 }
 

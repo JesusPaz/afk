@@ -68,12 +68,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct AFKMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile)
+    @StateObject private var keepAwake = KeepAwake()
+    @AppStorage("keepAwakeMenuBar") private var keepAwakeMenuBar = true
+    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile, agentFolder: HostController.defaultAgentFolder)
     var body: some Scene {
         WindowGroup("AFK") { MacWorkspace(host: host).onAppear { delegate.host = host } }
             .defaultSize(width: 1040, height: 720)
             .commands { SessionWorkspaceCommands() }
-        Settings { MacSettings() }
+        Settings {
+            TabView {
+                MacSettings().tabItem { Label(L10n.text("General"), systemImage: "gearshape") }
+                ScheduledAgentsSettings(host: host).tabItem { Label(L10n.text("Agentes"), systemImage: "clock.arrow.circlepath") }
+                KeepAwakeSettings(keepAwake: keepAwake).tabItem { Label(L10n.text("Despierto"), systemImage: "cup.and.saucer") }
+            }
+        }
+        MenuBarExtra(isInserted: $keepAwakeMenuBar) { KeepAwakeMenu(keepAwake: keepAwake) } label: {
+            Image(systemName: keepAwake.awake ? "cup.and.saucer.fill" : "cup.and.saucer")
+        }
     }
 }
 
@@ -91,7 +102,7 @@ private struct MacSettings: View {
             Text(L10n.text("Cada sesión mantiene su shell, su pantalla y su grabación en memoria. Las sesiones terminadas no cuentan."))
                 .font(.caption).foregroundStyle(.secondary)
             Toggle(L10n.text("Reabrir las terminales al abrir AFK"), isOn: $reopenAtLaunch)
-            Text(L10n.text("También tras un apagón. Vuelven en su última carpeta con el final de su salida; sus procesos no. Solo se repite el comando de inicio de su grupo."))
+            Text(L10n.text("También tras un apagón. Vuelven en su última carpeta con el final de su salida; sus procesos no. Una conversación de Claude Code se retoma con claude --resume; si no, se repite el comando de inicio de su grupo."))
                 .font(.caption).foregroundStyle(.secondary)
             Toggle(L10n.text("Abrir AFK al iniciar sesión"), isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
             if let loginError { Text(loginError).font(.caption).foregroundStyle(.secondary) }
@@ -104,6 +115,205 @@ private struct MacSettings: View {
         } catch { loginError = error.localizedDescription }
         // Waiting for approval in System Settings still counts as on.
         opensAtLogin = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
+    }
+}
+
+/// Keeps the Mac from sleeping, always or during working hours, so remote sessions and agents stay reachable.
+private struct KeepAwakeSettings: View {
+    @ObservedObject var keepAwake: KeepAwake
+    @AppStorage("keepAwakeMenuBar") private var menuBar = true
+    var body: some View {
+        Form {
+            Picker(L10n.text("Mantener el Mac despierto"), selection: $keepAwake.schedule.mode) {
+                Text(L10n.text("Nunca")).tag(KeepAwakeSchedule.Mode.off)
+                Text(L10n.text("Siempre")).tag(KeepAwakeSchedule.Mode.always)
+                Text(L10n.text("Horario laboral")).tag(KeepAwakeSchedule.Mode.workHours)
+            }.pickerStyle(.segmented)
+            if keepAwake.schedule.mode == .workHours {
+                DatePicker(L10n.text("Desde"), selection: minutes(\.start), displayedComponents: .hourAndMinute)
+                DatePicker(L10n.text("Hasta"), selection: minutes(\.end), displayedComponents: .hourAndMinute)
+                LabeledContent(L10n.text("Días")) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(Calendar.current.veryShortWeekdaySymbols.enumerated()), id: \.offset) { index, symbol in
+                            Toggle(symbol, isOn: Binding(get: { keepAwake.schedule.weekdays.contains(index + 1) },
+                                                         set: { on in if on { keepAwake.schedule.weekdays.insert(index + 1) } else { keepAwake.schedule.weekdays.remove(index + 1) } }))
+                                .toggleStyle(.button)
+                        }
+                    }
+                }
+            }
+            Toggle(L10n.text("Mantener también la pantalla encendida"), isOn: $keepAwake.schedule.display)
+            Toggle(L10n.text("Mostrar en la barra de menús"), isOn: $menuBar)
+            Text(KeepAwakeMenu.status(keepAwake)).font(.callout)
+            Text(L10n.text("Fuera de este horario el Mac duerme como siempre. Con la tapa cerrada solo sigue despierto si está conectado a corriente y a una pantalla externa. Si usas Amphetamine, ya no hace falta."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(20).frame(width: 460)
+    }
+    private func minutes(_ key: WritableKeyPath<KeepAwakeSchedule, Int>) -> Binding<Date> {
+        Binding(get: { Calendar.current.date(byAdding: .minute, value: keepAwake.schedule[keyPath: key], to: Calendar.current.startOfDay(for: Date())) ?? Date() },
+                set: { let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                       keepAwake.schedule[keyPath: key] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0) })
+    }
+}
+
+private struct KeepAwakeMenu: View {
+    @ObservedObject var keepAwake: KeepAwake
+    static func status(_ keepAwake: KeepAwake) -> String {
+        guard keepAwake.awake else {
+            return L10n.text(keepAwake.schedule.mode == .off ? "El Mac duerme como siempre." : "Fuera del horario: el Mac duerme como siempre.")
+        }
+        guard let until = keepAwake.until else { return L10n.text("El Mac se mantiene despierto.") }
+        return L10n.format("Despierto hasta las %@.", until.formatted(date: .omitted, time: .shortened))
+    }
+    var body: some View {
+        Text(Self.status(keepAwake))
+        Picker(L10n.text("Mantener el Mac despierto"), selection: $keepAwake.schedule.mode) {
+            Text(L10n.text("Nunca")).tag(KeepAwakeSchedule.Mode.off)
+            Text(L10n.text("Siempre")).tag(KeepAwakeSchedule.Mode.always)
+            Text(L10n.text("Horario laboral")).tag(KeepAwakeSchedule.Mode.workHours)
+        }.pickerStyle(.inline)
+        Toggle(L10n.text("Mantener también la pantalla encendida"), isOn: $keepAwake.schedule.display)
+        Divider()
+        SettingsLink { Text(L10n.text("Ajustes…")) }
+    }
+}
+
+/// Claude Code prompts that open as terminals in a group at set times.
+private struct ScheduledAgentsSettings: View {
+    @ObservedObject var host: HostController
+    @State private var editing: ScheduledAgent?
+    @State private var drafting = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.text("Abren una terminal en su grupo a la hora indicada y le dan a Claude Code tu instrucción. Míralas o toma el control desde el Mac o el iPhone. Solo corren con el Mac despierto y AFK abierto; lo que se pierda corre una vez al volver, hasta 6 horas después."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if host.agents.isEmpty {
+                Text(L10n.text("Todavía no hay agentes.")).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80)
+            } else {
+                List(host.agents) { agent in
+                    ScheduledAgentRow(agent: agent, group: host.groups.first { $0.id == agent.groupID },
+                                      open: host.agentSession(agent.id) != nil,
+                                      run: { host.runAgent(id: agent.id) }, edit: { editing = agent }, delete: { host.deleteAgent(id: agent.id) })
+                }.frame(minHeight: 180)
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text("Crear con Claude…")) { drafting = true }
+                Button(L10n.text("Nuevo agente…")) {
+                    editing = ScheduledAgent(name: "", groupID: host.groups.first?.id ?? "", prompt: "", time: 7 * 60)
+                }.disabled(host.groups.isEmpty)
+            }
+            if host.groups.isEmpty { Text(L10n.text("Crea primero un grupo: el agente corre en su carpeta.")).font(.caption).foregroundStyle(.secondary) }
+        }.padding(20).frame(width: 520)
+            .sheet(item: $editing) { agent in ScheduledAgentEditor(agent: agent, groups: host.groups, save: host.saveAgent) }
+            .sheet(isPresented: $drafting) { AgentDraftForm(groups: host.groups) { host.draftAgent(groupID: $0, description: $1) != nil } }
+    }
+}
+
+/// Opens Claude Code in a group to write the agent with you; it lands in the list once Claude saves it.
+private struct AgentDraftForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let groups: [SessionGroup]
+    let open: (String?, String) -> Bool
+    @State private var groupID: String?
+    @State private var wish = ""
+    init(groups: [SessionGroup], open: @escaping (String?, String) -> Bool) {
+        self.groups = groups; self.open = open; _groupID = State(initialValue: groups.first?.id)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L10n.text("Crear agente con Claude")).font(.title2.weight(.semibold))
+            Form {
+                TextField(L10n.text("Qué debe hacer"), text: $wish, prompt: Text(L10n.text("Revisa el cluster k8s cada mañana y resume lo que falle")), axis: .vertical)
+                    .lineLimit(3...6)
+                Picker(L10n.text("Grupo"), selection: $groupID) {
+                    Text(L10n.text("Sin grupo")).tag(String?.none)
+                    ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+                }
+            }
+            Text(L10n.text("Abre una terminal con Claude Code en la carpeta del grupo. Te preguntará lo que falte y guardará el agente; aparece aquí cuando AFK lo acepta."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(L10n.text("Cancelar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Abrir Claude")) { if open(groupID, wish) { dismiss() } }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 500)
+    }
+}
+
+private struct ScheduledAgentRow: View {
+    let agent: ScheduledAgent
+    let group: SessionGroup?
+    let open: Bool
+    let run: () -> Void, edit: () -> Void, delete: () -> Void
+    var body: some View {
+        HStack(spacing: 10) {
+            SessionGroupMark(group: group)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(agent.name).fontWeight(.medium).foregroundStyle(agent.enabled ? .primary : .secondary)
+                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button(L10n.text("Ejecutar ahora"), action: run)
+            Menu {
+                Button(L10n.text("Editar…"), action: edit)
+                Button(L10n.text("Eliminar"), role: .destructive, action: delete)
+            } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+        }.padding(.vertical, 2)
+    }
+    private var summary: String { agent.summary(group: group, open: open) }
+}
+
+private struct ScheduledAgentEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var agent: ScheduledAgent
+    @State private var time: Date
+    @State private var precheck: String
+    let groups: [SessionGroup]
+    let save: (ScheduledAgent) -> Bool
+    init(agent: ScheduledAgent, groups: [SessionGroup], save: @escaping (ScheduledAgent) -> Bool) {
+        _agent = State(initialValue: agent); self.groups = groups; self.save = save
+        _precheck = State(initialValue: agent.precheck ?? "")
+        _time = State(initialValue: Calendar.current.date(byAdding: .minute, value: agent.time, to: Calendar.current.startOfDay(for: Date())) ?? Date())
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(agent.name.isEmpty ? L10n.text("Nuevo agente") : L10n.text("Editar agente")).font(.title2.weight(.semibold))
+            Form {
+                TextField(L10n.text("Nombre"), text: $agent.name)
+                Picker(L10n.text("Grupo"), selection: $agent.groupID) {
+                    ForEach(groups) { group in Text(group.name).tag(group.id) }
+                }
+                TextField(L10n.text("Instrucción para Claude"), text: $agent.prompt, prompt: Text(L10n.text("Sigue agentes/revision-k8s.md del vault")))
+                DatePicker(L10n.text("Hora"), selection: $time, displayedComponents: .hourAndMinute)
+                LabeledContent(L10n.text("Días")) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(Calendar.current.veryShortWeekdaySymbols.enumerated()), id: \.offset) { index, symbol in
+                            Toggle(symbol, isOn: Binding(get: { agent.weekdays.contains(index + 1) },
+                                                         set: { on in if on { agent.weekdays.insert(index + 1) } else { agent.weekdays.remove(index + 1) } }))
+                                .toggleStyle(.button)
+                        }
+                    }
+                }
+                TextField(L10n.text("Comprobación previa (opcional)"), text: $precheck, prompt: Text("kubectl get --raw /readyz")).font(.body.monospaced())
+                Toggle(L10n.text("Activo"), isOn: $agent.enabled)
+            }
+            Text(L10n.text("La comprobación corre en la carpeta del grupo; Claude solo arranca si termina bien, así un día sin nada que hacer no gasta. Claude usa los permisos de tu configuración de Claude Code."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(L10n.text("Cancelar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Guardar")) { if save(edited) { dismiss() } }.keyboardShortcut(.defaultAction).disabled(edited.cleaned == nil)
+            }
+        }.padding(24).frame(width: 500)
+    }
+    private var edited: ScheduledAgent {
+        var value = agent
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        value.time = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        value.precheck = precheck
+        return value
     }
 }
 

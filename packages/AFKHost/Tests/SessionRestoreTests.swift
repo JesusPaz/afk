@@ -338,5 +338,83 @@ final class SessionRestoreTests: XCTestCase {
         XCTAssertNil(try whole.seekTail(whole.length), "A short recording is read from its start")
         XCTAssertEqual(whole.offset, 0)
     }
+
+    @MainActor func testASizeSetBeforeTheShellStartsAppliesWhenItStarts() async throws {
+        let session = HostSession()
+        defer { session.forceClose() }
+        session.claim("local")
+        let size = TerminalSize(columns: 160, rows: 48)
+        session.localResize(size)
+        XCTAssertEqual(session.feed.size, .initial, "No PTY yet")
+        session.start()
+        XCTAssertEqual(session.feed.size, size, "A reopened terminal fills its pane without a second claim")
+    }
+
+    func testReadsOnlyValidClaudeSessionFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("afk-claude-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString
+        func write(_ pid: Int32, _ object: [String: Any]) throws {
+            try JSONSerialization.data(withJSONObject: object).write(to: root.appendingPathComponent("\(pid).json"))
+        }
+        try write(10, ["pid": 10, "sessionId": id, "cwd": "/work/api", "kind": "interactive"])
+        try write(11, ["pid": 99, "sessionId": id, "cwd": "/work/api"])
+        try write(12, ["pid": 12, "sessionId": "x; rm -rf ~", "cwd": "/work"])
+        try write(13, ["pid": 13, "sessionId": id, "cwd": "relative"])
+        XCTAssertEqual(ClaudeSession.read(pid: 10, root: root), ClaudeSession(id: id.lowercased(), directory: "/work/api"))
+        XCTAssertEqual(ClaudeSession.read(pid: 10, root: root)?.resumeCommand, "claude --resume " + id.lowercased())
+        XCTAssertNil(ClaudeSession.read(pid: 11, root: root), "A file left by another process")
+        XCTAssertNil(ClaudeSession.read(pid: 12, root: root), "Never typed into a shell")
+        XCTAssertNil(ClaudeSession.read(pid: 13, root: root))
+        XCTAssertNil(ClaudeSession.read(pid: 14, root: root))
+    }
+
+    @MainActor func testReopensTheClaudeConversationInItsFolderAndKeepsItSaved() async throws {
+        let root = try temporaryDirectory(), folder = try temporaryDirectory(), other = try temporaryDirectory()
+        let file = root.appendingPathComponent("Restore.json"), recordings = root.appendingPathComponent("History")
+        let preferences = try preferences()
+        let first = HostController(preferences: preferences, restoreFile: file)
+        let group = try XCTUnwrap(first.createGroup(name: "Agents", start: GroupStart(directory: other.path, command: "claude")))
+        first.saveRestoreState(wait: true); first.shutdown()
+        let claudeID = UUID().uuidString.lowercased(), resumed = UUID().uuidString, shell = UUID().uuidString
+        var organization = try XCTUnwrap(RestoreState.load(from: file)).organization
+        organization.sessions[resumed] = .init(label: nil, groupID: group.id, hidden: false, profile: nil)
+        organization.sessions[shell] = .init(label: nil, groupID: group.id, hidden: false, profile: nil)
+        try RestoreState.write(try JSONEncoder().encode(RestoreState(organization: organization, sessions: [
+            .init(id: resumed, directory: folder.path, claude: ClaudeSession(id: claudeID, directory: folder.path)),
+            .init(id: shell, directory: folder.path)
+        ])), to: file)
+
+        let second = HostController(preferences: preferences, historyDirectory: recordings, restoreFile: file)
+        defer { second.shutdown() }
+        XCTAssertEqual(second.restoreSessions(), 2)
+        XCTAssertEqual(second.pendingStarts[resumed]?.command, "claude --resume " + claudeID, "The same conversation, not a new one")
+        XCTAssertEqual(second.pendingStarts[resumed]?.directory?.path, folder.path)
+        XCTAssertEqual(second.pendingStarts[shell]?.command, "claude", "Without a known conversation the group's command runs")
+        XCTAssertEqual(second.pendingStarts[shell]?.directory?.path, other.path)
+        second.saveRestoreState(wait: true)
+        XCTAssertEqual(RestoreState.load(from: file)?.sessions.first?.claude?.id, claudeID, "A second restart before Claude starts keeps it")
+        await second.restoreTask?.value
+    }
+
+    @MainActor func testFollowsTheConversationInTheForegroundAndForgetsItWhenTheShellIsBack() async throws {
+        let host = HostController(preferences: try preferences())
+        defer { host.shutdown() }
+        let session = try XCTUnwrap(host.create())
+        let found = ClaudeSession(id: UUID().uuidString.lowercased(), directory: "/tmp")
+        session.claim("local")
+        session.localInput(Data("sleep 30\r".utf8))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while session.claudeSession == nil && ContinuousClock.now < deadline {
+            _ = session.refreshClaudeSession { _ in found }; try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(session.claudeSession, found)
+        session.localInput(Data([3]))
+        while session.claudeSession != nil && ContinuousClock.now < deadline {
+            _ = session.refreshClaudeSession { _ in found }; try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(session.claudeSession, "Only a job in front counts, never the shell itself")
+    }
 }
 #endif

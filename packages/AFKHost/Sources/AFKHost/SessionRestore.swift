@@ -8,6 +8,8 @@ struct RestoreState: Codable {
     struct Session: Codable, Equatable {
         var id: String
         var directory: String?
+        /// The Claude Code conversation in front when AFK last saved, resumed on reopen.
+        var claude: ClaudeSession?
     }
     var version = 1
     var organization: HostController.Organization

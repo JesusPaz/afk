@@ -1,0 +1,45 @@
+#if os(macOS)
+import Foundation
+
+/// A Claude Code conversation running in a terminal, found through the file Claude Code keeps for
+/// each live process (`~/.claude/sessions/<pid>.json`). That file is Claude Code's own and may change:
+/// anything unreadable means no conversation, and the terminal reopens as before.
+public struct ClaudeSession: Codable, Equatable {
+    public var id: String
+    public var directory: String
+
+    /// The conversation of the Claude Code process `pid`, if it is one.
+    static func running(pid: pid_t) -> ClaudeSession? { read(pid: pid, root: defaultRoot) }
+
+    static var defaultRoot: URL {
+        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        return (config ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")).appendingPathComponent("sessions")
+    }
+
+    static func read(pid: pid_t, root: URL) -> ClaudeSession? {
+        guard let object = file(pid: pid, root: root), let id = object["sessionId"] as? String,
+              let directory = object["cwd"] as? String else { return nil }
+        return ClaudeSession(id: id, directory: directory).valid
+    }
+    /// Whether the Claude Code process `pid` is still working on a reply.
+    static func isBusy(pid: pid_t, root: URL = defaultRoot) -> Bool { file(pid: pid, root: root)?["status"] as? String == "busy" }
+
+    private static func file(pid: pid_t, root: URL) -> [String: Any]? {
+        let file = root.appendingPathComponent("\(pid).json")
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int, size <= 64 * 1024,
+              let data = try? Data(contentsOf: file),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["pid"] as? Int).map({ $0 == Int(pid) }) ?? true else { return nil }
+        return object
+    }
+
+    /// Only values that are safe to type into a shell: a UUID and an absolute path.
+    var valid: ClaudeSession? {
+        guard UUID(uuidString: id) != nil, directory.hasPrefix("/"), !directory.contains(where: \.isNewline) else { return nil }
+        return ClaudeSession(id: id.lowercased(), directory: directory)
+    }
+
+    /// Typed into the reopened shell, in the conversation's own folder.
+    var resumeCommand: String { "claude --resume " + id }
+}
+#endif

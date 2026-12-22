@@ -62,6 +62,8 @@ public final class HostSession: ObservableObject, Identifiable {
     private var inputEpoch: UInt64 = 0
     private var localSequence: UInt64 = 0
     private var localSize = TerminalSize.initial
+    // The size asked for before the shell existed, applied once it starts.
+    private var requestedSize: TerminalSize?
     private var lastRenewal = ProcessInfo.processInfo.systemUptime
     public var info: SessionInfo {
         var value = SessionInfo(id: id, name: name, running: running, owner: lease.owner, epoch: lease.epoch)
@@ -122,12 +124,25 @@ public final class HostSession: ObservableObject, Identifiable {
         if !process.start(shell: shell, environment: environment.map { "\($0.key)=\($0.value)" }, directory: directory.path) { exited(-1); return }
         lastDirectory = directory.path
         startCommand = command
+        // A reopened terminal is claimed and sized before its shell starts.
+        if let size = requestedSize { requestedSize = nil; applySize(size) }
     }
     /// Where the shell was last seen, kept after it ends so AFK can reopen it there.
     private(set) var lastDirectory: String?
     func refreshDirectory() -> Bool {
         guard let now = process.currentDirectory, now != lastDirectory else { return false }
         lastDirectory = now; return true
+    }
+    /// The Claude Code conversation in the foreground, kept so AFK can resume it after a restart.
+    /// Cleared once the shell is back in front, so a terminal that left Claude reopens as a shell.
+    private(set) var claudeSession: ClaudeSession?
+    /// True while something other than the shell is in front and is not an idle Claude Code prompt.
+    var busy: Bool { process.foregroundJob.map { ClaudeSession.running(pid: $0) == nil || ClaudeSession.isBusy(pid: $0) } ?? false }
+    func refreshClaudeSession(lookup: (pid_t) -> ClaudeSession? = ClaudeSession.running) -> Bool {
+        guard running, !closing else { return false }
+        let now = process.foregroundJob.flatMap(lookup)
+        guard now != claudeSession else { return false }
+        claudeSession = now; return true
     }
     /// Ends a session whose shell was never started.
     func cancelStart() { exited(-1) }
@@ -168,7 +183,9 @@ public final class HostSession: ObservableObject, Identifiable {
         applySize(size)
     }
     private func applySize(_ size: TerminalSize) {
-        guard running, size != feed.size, process.resize(columns: size.columns, rows: size.rows) else { return }
+        guard running, size != feed.size else { return }
+        guard process.resize(columns: size.columns, rows: size.rows) else { requestedSize = size; return }
+        requestedSize = nil
         flushOutput()
         feed.sequence += 1; feed.resize(size)
         var message = Message("resized", sessionID: id)
