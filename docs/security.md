@@ -66,6 +66,18 @@ or universally more secure than another product.
   120-second limit, its output discarded and `AFK_*`/`DATABASE_URL` removed from its
   environment. Only trusted devices see, change, run or delete agents, or move
   sessions between groups; temporary grants never do.
+- Bots and extra commands have the same boundary as scheduled agents: only trusted
+  devices see or use them, and the commands in `afk.json` are never sent to a phone, only
+  their names. A phone cannot backdate a schedule or choose a bot's conversation.
+- The customization folder (`~/Library/Application Support/AFK/Customize`) is read with
+  size and count limits. Anything able to write there already runs as your user. Panels
+  are pages without network, other files, navigation or persistent storage; they receive
+  names and activity, never terminal contents, folders or commands, and can only open a
+  session or bot, run a bot or run one of your own actions.
+- `state.json` (owner-only) lists the names, folders and activity of open sessions for
+  Claude Code to organize them. It never contains terminal output.
+- The optional Claude Code skill is written only when you turn it on, and holds the paths
+  of these two folders.
 - The agent folder (`~/Library/Application Support/AFK/Agents`) accepts JSON files
   from anything running as your user, which could already change AFK's preferences.
   Files are bounded (16 files, 16 KiB each), rejections are written as fixed text, and

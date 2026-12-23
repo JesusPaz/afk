@@ -63,6 +63,12 @@ final class PTYProcess {
         let group = tcgetpgrp(fd)
         return group > 0 && group != getpgid(pid) ? group : nil
     }
+    /// The name of the command in front, such as `npm`.
+    var foregroundName: String? {
+        guard let job = foregroundJob else { return nil }
+        var name = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        return proc_name(job, &name, UInt32(name.count)) > 0 ? String(cString: name) : nil
+    }
     /// The shell's working directory, read from the kernel; shells need not announce it.
     var currentDirectory: String? {
         guard pid > 0 else { return nil }

@@ -364,6 +364,9 @@ final class SessionRestoreTests: XCTestCase {
         try write(13, ["pid": 13, "sessionId": id, "cwd": "relative"])
         XCTAssertEqual(ClaudeSession.read(pid: 10, root: root), ClaudeSession(id: id.lowercased(), directory: "/work/api"))
         XCTAssertEqual(ClaudeSession.read(pid: 10, root: root)?.resumeCommand, "claude --resume " + id.lowercased())
+        let work = ClaudeSession(id: id, directory: "/work/api", account: "/Users/me/.claude-work").valid
+        XCTAssertEqual(work?.resumeCommand, "CLAUDE_CONFIG_DIR='/Users/me/.claude-work' claude --resume " + id.lowercased(), "In the account it began in")
+        XCTAssertNil(ClaudeSession(id: id, directory: "/work/api", account: "work").valid)
         XCTAssertNil(ClaudeSession.read(pid: 11, root: root), "A file left by another process")
         XCTAssertNil(ClaudeSession.read(pid: 12, root: root), "Never typed into a shell")
         XCTAssertNil(ClaudeSession.read(pid: 13, root: root))

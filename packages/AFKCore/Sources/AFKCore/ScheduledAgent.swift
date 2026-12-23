@@ -23,6 +23,22 @@ public struct ScheduledAgent: Codable, Identifiable, Equatable {
         case started, nothingToDo, stillRunning, failed
     }
 
+    /// A run missed while the Mac was asleep or AFK was closed still happens once within this window.
+    public static let grace: TimeInterval = 6 * 3600
+    /// The latest slot at or before `now` and later than `after`, if it is still within the grace window.
+    public static func due(time: Int, weekdays: Set<Int>, after: Date, now: Date, calendar: Calendar) -> Date? {
+        guard !weekdays.isEmpty else { return nil }
+        var day = calendar.startOfDay(for: now)
+        for _ in 0..<8 {
+            if weekdays.contains(calendar.component(.weekday, from: day)),
+               let slot = calendar.date(byAdding: .minute, value: time, to: day), slot <= now {
+                return slot > after && now.timeIntervalSince(slot) <= grace ? slot : nil
+            }
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { return nil }
+            day = previous
+        }
+        return nil
+    }
     public static let everyDay: Set<Int> = Set(1...7)
     public static let weekdaysOnly: Set<Int> = Set(2...6)
 

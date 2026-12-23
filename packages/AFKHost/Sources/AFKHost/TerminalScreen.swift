@@ -3,6 +3,14 @@ import Foundation
 import SwiftTerm
 import AFKCore
 
+/// Consecutive characters that look the same in a terminal's thumbnail.
+public struct PreviewRun: Equatable {
+    public enum Color: Equatable { case ansi(UInt8), rgb(UInt8, UInt8, UInt8) }
+    public var text: String
+    public let color: Color?
+    public let bold: Bool, dim: Bool
+}
+
 /// The Mac parses the original stream once. Phones receive rendered state, never an arbitrary ANSI suffix.
 @MainActor
 final class TerminalScreen: @preconcurrency TerminalDelegate {
@@ -103,6 +111,38 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
         viewport.scrollUp = scrollEvent(button: 4)
         viewport.scrollDown = scrollEvent(button: 5)
         return viewport
+    }
+    /// The last rows with text, as colored runs small enough to draw many terminals at once.
+    func preview(rows limit: Int) -> [[PreviewRun]] {
+        func color(_ value: Attribute.Color) -> PreviewRun.Color? {
+            switch value {
+            case .ansi256(let code): return .ansi(code)
+            case .trueColor(let r, let g, let b): return .rgb(r, g, b)
+            default: return nil
+            }
+        }
+        var shown: [[PreviewRun]] = [], row = terminal.rows - 1
+        while row >= 0 && shown.count < limit {
+            defer { row -= 1 }
+            guard let line = terminal.getLine(row: row) else { continue }
+            let count = min(line.getTrimmedLength(), terminal.cols)
+            if count == 0 && (shown.isEmpty || shown.last?.isEmpty == true) { continue }
+            var runs: [PreviewRun] = [], previous: Attribute?
+            for column in 0..<count {
+                let cell = line[column]
+                guard cell.width != 0 else { continue }
+                let character = terminal.getCharacter(for: cell)
+                let style = cell.attribute.style
+                let text = style.contains(.invisible) || character.unicodeScalars.contains { $0.value < 32 || (127...159).contains($0.value) } ? " " : String(character)
+                if previous == cell.attribute, !runs.isEmpty { runs[runs.count - 1].text += text; continue }
+                previous = cell.attribute
+                let inverse = style.contains(.inverse)
+                runs.append(PreviewRun(text: text, color: color(inverse ? cell.attribute.bg : cell.attribute.fg),
+                                       bold: style.contains(.bold), dim: style.contains(.dim)))
+            }
+            shown.append(runs)
+        }
+        return shown.reversed()
     }
     /// The end of an earlier recording as plain rendered rows, so a new shell can show it without
     /// inheriting the old screen mode, cursor or an escape sequence cut in half. Reads at most

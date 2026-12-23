@@ -4,6 +4,8 @@ import AFKCore
 
 #if os(macOS)
 typealias PlatformView = NSView
+typealias PlatformColor = NSColor
+typealias PlatformFont = NSFont
 
 final class FileDropTerminalView: TerminalView {
     var acceptsFileInput: (() -> Bool)?
@@ -54,6 +56,8 @@ private final class TerminalStage: NSView {
 }
 #else
 typealias PlatformView = UIView
+typealias PlatformColor = UIColor
+typealias PlatformFont = UIFont
 
 /// The phone types through its native input bar, which keeps iOS dictation reliable.
 /// A tap on the terminal asks for that bar instead of SwiftTerm's own keyboard.
@@ -94,8 +98,7 @@ final class TerminalContainer: PlatformView {
         terminal = PhoneTerminalView(frame: .zero, font: .monospacedSystemFont(ofSize: size, weight: .regular))
         #endif
         super.init(frame: frame)
-        terminal.nativeBackgroundColor = .init(AFKStyle.terminalBackground)
-        terminal.nativeForegroundColor = .init(AFKStyle.terminalForeground)
+        apply(colors: Look.Terminal())
         // Measure the library's actual cell metrics before any session data is rendered.
         (cell, extraWidth) = Self.measure(terminal)
         terminal.getTerminal().changeScrollback(10_000)
@@ -113,9 +116,7 @@ final class TerminalContainer: PlatformView {
         panel.addSubview(deviceIcon)
         panel.wantsLayer = true
         caption.font = .systemFont(ofSize: 12, weight: .medium)
-        caption.textColor = NSColor(AFKStyle.terminalForeground).withAlphaComponent(0.8)
         deviceIcon.image = NSImage(systemSymbolName: "rectangle.portrait", accessibilityDescription: L10n.text("Vista estrecha"))
-        deviceIcon.contentTintColor = caption.textColor
         #else
         scroll.addSubview(terminal)
         scroll.contentInsetAdjustmentBehavior = .never
@@ -126,6 +127,52 @@ final class TerminalContainer: PlatformView {
         fitRenderer()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// The person's colors, and on the Mac their font. The phone keeps the size chosen by pinching.
+    var look = Look.Terminal() {
+        didSet {
+            guard look != oldValue else { return }
+            apply(colors: look)
+            #if os(macOS)
+            let font = AFKStyle.terminalFont(look)
+            if font != terminal.font { setFont(font); needsLayout = true }
+            #endif
+        }
+    }
+    private var foreground = AFKStyle.terminalForeground
+    private var background = AFKStyle.terminalBackground
+    private var systemCaret: PlatformColor?
+    private func apply(colors look: Look.Terminal) {
+        background = look.background.flatMap(Color.init(hex:)) ?? AFKStyle.terminalBackground
+        foreground = look.foreground.flatMap(Color.init(hex:)) ?? AFKStyle.terminalForeground
+        terminal.nativeBackgroundColor = .init(background)
+        terminal.nativeForegroundColor = .init(foreground)
+        if systemCaret == nil { systemCaret = terminal.caretColor }
+        if let caret = look.cursor.flatMap(Color.init(hex:)).map(PlatformColor.init) ?? systemCaret, caret != terminal.caretColor { terminal.caretColor = caret }
+        // The default palette is already in place; installing one redraws everything.
+        if look.ansi != installedColors {
+            installedColors = look.ansi
+            let colors = look.ansi?.compactMap(SessionGroup.rgb).map {
+                SwiftTerm.Color(red: UInt16($0 >> 16 & 255) * 257, green: UInt16($0 >> 8 & 255) * 257, blue: UInt16($0 & 255) * 257)
+            }
+            terminal.installColors(colors ?? SwiftTerm.Color.defaultInstalledColors)
+        }
+        #if os(macOS)
+        caption.textColor = NSColor(foreground).withAlphaComponent(0.8)
+        deviceIcon.contentTintColor = caption.textColor
+        #endif
+    }
+    private var installedColors: [String]?
+    /// Changes only the rendering; the grid keeps its size until the viewport proposes another.
+    private func setFont(_ font: PlatformFont) {
+        (cell, extraWidth) = Self.measure(TerminalView(frame: .zero, font: font))
+        let grid = terminal.getTerminal()
+        let columns = grid.cols, rows = grid.rows
+        // Size the frame for the same grid first so SwiftTerm's font change does not reflow it.
+        terminal.frame.size = CGSize(width: CGFloat(columns) * cell.width + extraWidth + 0.01, height: CGFloat(rows) * cell.height + 0.01)
+        terminal.font = font
+        if grid.cols != columns || grid.rows != rows { terminal.resize(cols: columns, rows: rows) }
+        fitRenderer()
+    }
     private static func measure(_ view: TerminalView) -> (cell: CGSize, extraWidth: CGFloat) {
         view.resize(cols: 80, rows: 24)
         let first = view.getOptimalFrameSize().size
@@ -147,19 +194,10 @@ final class TerminalContainer: PlatformView {
         #endif
     }
     #if os(iOS)
-    /// Changes only the phone's rendering; the grid keeps the Mac's size until the phone resizes it.
     func setFontSize(_ size: CGFloat) {
         let size = min(Self.fontSizes.upperBound, max(Self.fontSizes.lowerBound, size.rounded()))
         guard size != terminal.font.pointSize else { return }
-        let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
-        (cell, extraWidth) = Self.measure(TerminalView(frame: .zero, font: font))
-        let grid = terminal.getTerminal()
-        let columns = grid.cols, rows = grid.rows
-        // Size the frame for the same grid first so SwiftTerm's font change does not reflow it.
-        terminal.frame.size = CGSize(width: CGFloat(columns) * cell.width + extraWidth + 0.01, height: CGFloat(rows) * cell.height + 0.01)
-        terminal.font = font
-        if grid.cols != columns || grid.rows != rows { terminal.resize(cols: columns, rows: rows) }
-        fitRenderer()
+        setFont(.monospacedSystemFont(ofSize: size, weight: .regular))
         if followingLatest { revealLatestRows() }
         setNeedsLayout()
     }
@@ -192,8 +230,8 @@ final class TerminalContainer: PlatformView {
         terminal.setFrameOrigin(CGPoint(x: inset, y: header))
         panel.layer?.cornerRadius = framed ? 18 : 0
         panel.layer?.borderWidth = framed ? 1 : 0
-        panel.layer?.borderColor = NSColor(AFKStyle.terminalForeground).withAlphaComponent(0.18).cgColor
-        panel.layer?.backgroundColor = NSColor(AFKStyle.terminalBackground).cgColor
+        panel.layer?.borderColor = NSColor(foreground).withAlphaComponent(0.18).cgColor
+        panel.layer?.backgroundColor = NSColor(background).cgColor
         caption.isHidden = !framed; deviceIcon.isHidden = !framed
         deviceIcon.frame = CGRect(x: 16, y: 14, width: 14, height: 16)
         caption.frame = CGRect(x: 38, y: 13, width: max(0, panelSize.width - 54), height: 18)
@@ -417,11 +455,12 @@ struct TerminalSurface: NSViewRepresentable {
     let editable: Bool
     let input: (Data) -> Void
     let resize: (TerminalSize) -> Void
+    var look = Look.Terminal()
     var active = true
     func makeCoordinator() -> TerminalCoordinator { TerminalCoordinator(feed: feed, editable: editable, input: input, resize: resize) }
     func makeNSView(context: Context) -> TerminalContainer {
         let view = TerminalContainer(frame: .zero)
-        view.observing = !editable
+        view.observing = !editable; view.look = look
         context.coordinator.attach(view)
         context.coordinator.active = active
         (view.terminal as? FileDropTerminalView)?.acceptsDrops = active
@@ -435,7 +474,7 @@ struct TerminalSurface: NSViewRepresentable {
         context.coordinator.active = active
         (view.terminal as? FileDropTerminalView)?.acceptsDrops = active
         if !active, view.window?.firstResponder === view.terminal { view.window?.makeFirstResponder(nil) }
-        view.observing = !editable
+        view.observing = !editable; view.look = look
         context.coordinator.editable = editable
         context.coordinator.input = input; context.coordinator.resize = resize
         if gainedControl { DispatchQueue.main.async { [weak coordinator = context.coordinator] in
@@ -450,16 +489,19 @@ struct TerminalSurface: UIViewRepresentable {
     let editable: Bool
     let input: (Data) -> Void
     let resize: (TerminalSize) -> Void
+    var look = Look.Terminal()
     var active = true
     var keyboardRequested: (() -> Void)?
     func makeCoordinator() -> TerminalCoordinator { TerminalCoordinator(feed: feed, editable: editable, input: input, resize: resize) }
     func makeUIView(context: Context) -> TerminalContainer {
         let view = TerminalContainer(frame: .zero)
+        view.look = look
         context.coordinator.active = active
         context.coordinator.keyboardRequested = keyboardRequested
         context.coordinator.attach(view); return view
     }
     func updateUIView(_ view: TerminalContainer, context: Context) {
+        view.look = look
         context.coordinator.active = active; context.coordinator.keyboardRequested = keyboardRequested
         context.coordinator.editable = editable; context.coordinator.input = input; context.coordinator.resize = resize
         if (!active || !editable) && view.terminal.isFirstResponder { _ = view.terminal.resignFirstResponder() }
