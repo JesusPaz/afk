@@ -17,13 +17,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor var host: HostController? {
         didSet {
             // A terminal asked for while the window is closed needs one; reopening the app makes it.
-            shown = host?.$shown.sink { id in
-                guard id != nil, !NSApp.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) else { return }
+            guard let host, host !== oldValue else { return }
+            shown = host.$shown.map { $0 != nil }.merge(with: host.$showsDecisions).sink { wanted in
+                guard wanted, !NSApp.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) else { return }
                 NSWorkspace.shared.open(Bundle.main.bundleURL)
             }
+            let notifier = Notifier(host: host)
+            self.notifier = notifier
+            // Published before the change is stored, so look right after.
+            changes = host.objectWillChange.receive(on: RunLoop.main).sink { _ in notifier.refresh() }
+            notifier.refresh()
         }
     }
     private var shown: AnyCancellable?
+    private var changes: AnyCancellable?
+    private var notifier: Notifier?
     private var waitingForTermination = false
     // Set by macOS on the quit request when logging out, restarting or shutting down.
     private var systemQuit: Bool {
@@ -89,6 +97,9 @@ struct AFKMacApp: App {
             TabView {
                 MacSettings().tabItem { Label(L10n.text("General"), systemImage: "gearshape") }
                 ScheduledAgentsSettings(host: host).tabItem { Label(L10n.text("Agentes"), systemImage: "clock.arrow.circlepath") }
+                if let customizer = host.customizer {
+                    NotificationSettings(host: host, customizer: customizer).tabItem { Label(L10n.text("Avisos"), systemImage: "bell") }
+                }
                 KeepAwakeSettings(keepAwake: keepAwake).tabItem { Label(L10n.text("Despierto"), systemImage: "cup.and.saucer") }
             }
         }
@@ -349,7 +360,7 @@ private struct WorkspaceNavigation {
 // Everything the mouse can do in the workspace also has a menu item and a shortcut.
 private enum WorkspaceCommand {
     case rename, move, hide, newGroup, newProfile, editGroup, permissions, history, devices, connection, shortcuts
-    case newTerminal, newBot, main, overview, panel, customize
+    case newTerminal, newBot, main, overview, panel, customize, decisions
 }
 private struct WorkspaceNavigationKey: FocusedValueKey {
     typealias Value = WorkspaceNavigation
@@ -416,6 +427,7 @@ private struct SessionWorkspaceCommands: Commands {
         CommandMenu(L10n.text("Ir")) {
             Button(L10n.text("Ir a terminal…")) { workspace?.quickOpen() }.keyboardShortcut("k")
             Button(L10n.text("Vista general")) { workspace?.perform(.overview) }.keyboardShortcut("o", modifiers: [.command, .shift])
+            Button(L10n.text("Avisos")) { workspace?.perform(.decisions) }.keyboardShortcut("a", modifiers: [.command, .shift])
             Divider()
             Button(L10n.text("Terminal anterior")) { workspace?.step(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button(L10n.text("Terminal siguiente")) { workspace?.step(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
@@ -517,6 +529,7 @@ struct MacWorkspace: View {
     @State private var restartingBot: Bot?
     @State private var deletingBot: Bot?
     @State private var customizing = false
+    @State private var showingDecisions = false
     @AppStorage("openPanel") private var openPanel = ""
     @AppStorage("collapsedSections") private var collapsedSectionNames = ""
     @Environment(\.look) private var look
@@ -607,6 +620,7 @@ struct MacWorkspace: View {
             let panels = host.customizer?.panels ?? []
             if panels.isEmpty { customizing = true } else { openPanel = panels.contains { $0.id == openPanel } ? "" : panels[0].id }
         case .customize: customizing = true
+        case .decisions: showingDecisions.toggle()
         // A bot's name and place belong to the bot.
         case .rename: if let bot = selectedBot { editingBot = bot } else { renaming = session }
         case .move: if session?.botID == nil { moving = session }
@@ -738,6 +752,10 @@ struct MacWorkspace: View {
             guard let id else { return }
             if let session = host.sessions.first(where: { $0.id == id && $0.running }) { open(session) }
             host.shown = nil
+        }
+        .onChange(of: host.showsDecisions, initial: true) { _, wanted in
+            guard wanted else { return }
+            showingDecisions = true; host.showsDecisions = false
         }
         .onChange(of: selected) { _, next in
             if let next { lastSelection[profile] = next }
@@ -956,6 +974,7 @@ struct MacWorkspace: View {
         return [group(for: session)?.name, place].compactMap { $0 }.joined(separator: " · ")
     }
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) { DecisionButton(host: host, showing: $showingDecisions) }
         ToolbarItemGroup(placement: .primaryAction) {
             if let session = selectedSession {
                 ControlPill(session: session, enabled: !presenting)
@@ -1399,7 +1418,7 @@ private struct KeyboardShortcutsSheet: View {
                     ("⇧⌘P", "Permisos de la sesión…")]),
         ("Grupos y perfiles", [("⇧⌘N", "Nuevo grupo…"), ("⇧⌘G", "Editar grupo…"), ("⌥⌘N", "Nuevo perfil…"),
                                ("⌘⌥← ⌘⌥→", "Perfil anterior / siguiente"), ("⌃⌘1…9", "Ir al perfil 1…9")]),
-        ("Ventanas", [("⌘Y", "Historial guardado"), ("⇧⌘D", "Dispositivos"), ("⇧⌘C", "Conexión"), ("⌥⌘P", "Mostrar u ocultar panel"), ("⇧⌘,", "Personalizar AFK…"), ("⌘,", "Ajustes")]),
+        ("Ventanas", [("⇧⌘A", "Avisos"), ("⌘Y", "Historial guardado"), ("⇧⌘D", "Dispositivos"), ("⇧⌘C", "Conexión"), ("⌥⌘P", "Mostrar u ocultar panel"), ("⇧⌘,", "Personalizar AFK…"), ("⌘,", "Ajustes")]),
         ("En ⌘K", [("↩", "Abrir"), ("⇧⌘⌫", "Cerrar sesión…"), ("esc", "Salir")]),
     ]
     var body: some View {

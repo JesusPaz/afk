@@ -24,6 +24,30 @@ final class CustomizationTests: XCTestCase {
         XCTAssertFalse(sent.contains("secret")); XCTAssertFalse(sent.contains("private"))
         XCTAssertEqual(look.forPhone.actions.map(\.id), ["a"])
     }
+    func testNotificationSettingsAreReadOnTheMacOnly() throws {
+        let file = #"{"notifications": {"sound": false, "noticesPerHour": 2, "quiet": {"from": "22:00", "to": "07:30"}, "muted": ["Costs"], "command": "private-command"}}"#
+        let (look, problems) = try XCTUnwrap(Look.parse(Data(file.utf8)))
+        XCTAssertEqual(problems, []); let settings = try XCTUnwrap(look.notifications)
+        XCTAssertEqual(settings.sound, false); XCTAssertEqual(settings.noticesPerHour, 2); XCTAssertNil(settings.enabled)
+        XCTAssertNil(look.forPhone.notifications)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(look.forPhone), as: UTF8.self).contains("private-command"))
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
+        func quiet(_ hour: Int, _ minute: Int = 0) -> Bool { settings.isQuiet(calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: hour, minute: minute))!, calendar: calendar) }
+        XCTAssertTrue(quiet(22)); XCTAssertTrue(quiet(3)); XCTAssertTrue(quiet(7, 29)); XCTAssertFalse(quiet(7, 30)); XCTAssertFalse(quiet(21, 59))
+        for bad in [#"{"quiet": {"from": "22:00"}}"#, #"{"quiet": {"from": "25:00", "to": "07:00"}}"#, #"{"command": "a\nb"}"#, #"{"sound": "no"}"#] {
+            XCTAssertEqual(Look.parse(Data("{\"notifications\": \(bad)}".utf8))?.problems.count, 1, bad)
+        }
+        // A Mac that predates this sends a look without it.
+        XCTAssertEqual(try JSONDecoder().decode(Look.self, from: JSONEncoder().encode(Look())), Look())
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(Look()), as: UTF8.self).contains("notifications"))
+    }
+    func testOnlyTheOfferedAnswersCount() {
+        let yesNo = Decision(kind: .yesNo, title: "x", source: "s"), several = Decision(kind: .multiple, title: "x", options: ["a", "b"], source: "s")
+        XCTAssertTrue(yesNo.accepts(["yes"])); XCTAssertFalse(yesNo.accepts(["maybe"])); XCTAssertFalse(yesNo.accepts([])); XCTAssertFalse(yesNo.accepts(["yes", "no"]))
+        XCTAssertTrue(several.accepts([])); XCTAssertTrue(several.accepts(["b", "a"])); XCTAssertFalse(several.accepts(["a", "a"]))
+        XCTAssertNotNil(Decision.webPage("https://github.com/a/b/pull/1"))
+        for bad in ["http://a.com", "file:///etc/passwd", "https://github.com@evil.com", "x-apple.systempreferences:x", "https://"] { XCTAssertNil(Decision.webPage(bad), bad) }
+    }
     func testBotSchedules() throws {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "America/Bogota")!
         func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute))! }

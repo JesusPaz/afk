@@ -43,7 +43,8 @@ final class ScheduledAgentTests: XCTestCase {
 
     func testThePromptIsQuotedAndMustBeOneLine() throws {
         var risky = ScheduledAgent(name: "x", groupID: "g", prompt: "it's $(rm -rf ~) `id`", time: 0)
-        XCTAssertEqual(risky.command(session: "s"), #"claude --session-id s 'it'\''s $(rm -rf ~) `id`'"#)
+        XCTAssertTrue(risky.command(session: "s").hasPrefix("claude --session-id s --allowedTools 'Bash(afk ask *),"))
+        XCTAssertTrue(risky.command(session: "s").hasSuffix(#" 'it'\''s $(rm -rf ~) `id`'"#))
         risky.prompt = "two\nlines"
         XCTAssertNil(risky.cleaned)
         risky.prompt = "  "

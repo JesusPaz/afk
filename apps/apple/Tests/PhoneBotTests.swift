@@ -25,6 +25,22 @@ import AFKCore
         XCTAssertEqual(model.look.accent, "#112233", "Colors do not flash while reconnecting")
     }
 
+    func testAQuestionIsAnsweredOnceAndLeavesWithTheConnection() throws {
+        let model = RemoteModel(preferences: UserDefaults(suiteName: UUID().uuidString)!)
+        defer { model.suspend() }
+        let one = Decision(kind: .yesNo, title: "Merge?", source: "Reviews"), two = Decision(kind: .choice, title: "When?", options: ["Now", "Later"], source: "Lead")
+        var list = Message("sessions"); list.sessions = []; list.canManageAgents = true; list.decisions = [one, two]
+        let sent = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(list))
+        model.relay.onMessage?(sent)
+        XCTAssertEqual(model.decisions.map(\.title), ["Merge?", "When?"]); XCTAssertEqual(model.decisions[1].options, ["Now", "Later"])
+        model.answer(one.id, ["yes"])
+        XCTAssertEqual(model.decisions.map(\.id), [two.id], "It cannot be tapped twice")
+        model.relay.onMessage?(sent)
+        XCTAssertEqual(model.decisions.count, 2, "The Mac has the last word")
+        model.relay.onDisconnect?()
+        XCTAssertTrue(model.decisions.isEmpty)
+    }
+
     func testAnOlderMacStillWorks() {
         let model = RemoteModel(preferences: UserDefaults(suiteName: UUID().uuidString)!)
         defer { model.suspend() }

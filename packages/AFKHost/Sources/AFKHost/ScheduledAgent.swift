@@ -12,7 +12,7 @@ extension ScheduledAgent {
 
     /// Typed into the run's shell. A fixed session id lets AFK resume this conversation after a restart.
     func command(session: String) -> String {
-        "claude --session-id \(session) " + Self.quoted(prompt)
+        "claude --session-id \(session)" + ClaudePermissions.askingOptions + Self.quoted(ClaudePermissions.askingGuide) + " " + Self.quoted(prompt)
     }
     /// Quotes do not stop a prompt from acting on a typed Tab or Escape, so control characters become spaces.
     static func quoted(_ text: String) -> String {

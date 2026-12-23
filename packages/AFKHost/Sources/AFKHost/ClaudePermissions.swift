@@ -1,12 +1,25 @@
 #if os(macOS)
 import Foundation
+import AFKCore
 
 /// Lets Claude Code organize AFK without asking each time, through the person's own Claude Code settings.
 /// Edits the text in place, so the rest of the file keeps its order and layout, and only when the result
 /// means exactly the old settings with these rules added or removed.
 enum ClaudePermissions {
     /// `afk run`, which can carry commands, is left out on purpose.
-    static let rules = ["Skill(afk)", "Bash(afk state)", "Bash(afk help)", "Bash(afk change *)"]
+    static let rules = ["Skill(afk)", "Bash(afk state)", "Bash(afk help)", "Bash(afk change *)"] + asking
+    /// Reaching the person and reading what they answered.
+    static let asking = ["Bash(afk ask *)", "Bash(afk notify *)", "Bash(afk answer *)", "Bash(afk cancel *)"]
+    /// For the Claude Code that AFK opens by itself, which nobody may be watching.
+    static var askingOptions: String {
+        " --allowedTools " + ScheduledAgent.quoted(asking.joined(separator: ",")) + " --append-system-prompt "
+    }
+    static let askingGuide = """
+        When you need the user's decision or approval, do not wait with a question in the terminal: run afk ask as a background command, \
+        for example afk ask '{"title":"Merge PR #42?","detail":"One sentence of context","key":"pr-42"}', and act on what it prints when it ends. \
+        Add "options":[...] for a choice, "multiple":true for several, "ok":true to confirm. Only a yes is a yes. \
+        One short question per real decision; use afk notify only for news worth interrupting for, never for routine results. afk help explains more.
+        """
 
     static func granted(in file: URL) -> Bool {
         guard let text = try? String(contentsOf: file, encoding: .utf8), let settings = object(text), let allow = with(settings, { $0 })?.allow else { return false }

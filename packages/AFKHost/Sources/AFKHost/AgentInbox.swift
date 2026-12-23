@@ -36,7 +36,7 @@ struct AgentInbox {
             case .workspace(.group(let item)): item.command?.isEmpty == false
             case .workspace(.session(let item)): item.command?.isEmpty == false
             case .workspace(.profile): false
-            case .look(let changes): changes["actions"] != nil
+            case .look(let changes): changes["actions"] != nil || (changes["notifications"] as? [String: Any])?["command"] != nil
             }
         }
     }
@@ -58,7 +58,9 @@ struct AgentInbox {
             var id: String, name: String, profile: String, group: String?, main: Bool, bot: String?
             var folder: String?, activity: String, command: String?, hidden: Bool
         }
-        var profiles: [Profile], groups: [Group], sessions: [Session], bots: [Bot]
+        /// A question still waiting for the person.
+        struct Question: Codable, Equatable { var id: String, title: String, source: String, session: String?, bot: String? }
+        var profiles: [Profile], groups: [Group], sessions: [Session], bots: [Bot], questions: [Question]
     }
     static let dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
@@ -118,6 +120,11 @@ struct AgentInbox {
         case needsRun = "This would run a command, or run an existing one in another folder. Send it with `afk run`, which asks the user first."
         case missingFolder = "That folder does not exist on this Mac."
         case full = "AFK already has 32 agents."
+        case badQuestion = "Use title (one short line, at most 90 characters), detail (at most 300), and one of: nothing for yes or no, options (2 to 6 different texts of at most 60 characters; add multiple for several) or ok. Optional: recommended (one of the answers), link (https), key, urgent, expires (minutes, 1 to 10080). A notice takes only title, detail, link and key."
+        case unknownQuestion = "No question with that id is waiting."
+        case notificationsOff = "The user turned these notifications off. Say it in the terminal instead."
+        case tooManyQuestions = "The user already has several questions waiting from here. Combine them, or withdraw one with `afk cancel <id>`."
+        case tooManyNotices = "That is enough notices from here for this hour. Say the rest in the terminal."
     }
 
     /// Requests waiting in the folder, oldest first, bounded so a flood cannot stall AFK.
@@ -131,6 +138,20 @@ struct AgentInbox {
 
     /// Written by `afk change`, which Claude Code may use without asking.
     func isLimited(_ url: URL) -> Bool { url.lastPathComponent.hasPrefix("change-") }
+    /// Written by `afk ask`, `afk notify` and `afk cancel`: what it wants, the question's id and the terminal it came from.
+    struct Call: Equatable { var verb: String, id: String, session: String? }
+    func call(_ url: URL) -> Call? {
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-", maxSplits: 1).map(String.init)
+        guard parts.count == 2, ["ask", "notify", "cancel"].contains(parts[0]) else { return nil }
+        let id = String(parts[1].prefix(36)), session = String(parts[1].dropFirst(37))
+        guard UUID(uuidString: id) != nil else { return nil }
+        return Call(verb: parts[0], id: id, session: UUID(uuidString: session) == nil ? nil : session)
+    }
+    func question(_ url: URL) -> DecisionRequest? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: Self.maxBytes)).flatMap(DecisionRequest.init(data:))
+    }
     /// One request, or a list applied in order. Nil inside for the ones that make no sense.
     func read(_ url: URL) -> [Item?]? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -197,25 +218,53 @@ struct AgentInbox {
           echo "afk help             every change you can make"
           echo "afk change '<json>'  organize terminals, groups, bots and the look"
           echo "afk run '<json>'     the same, and may also carry commands to execute"
+          echo "afk ask '<json>'     asks the user a short question and waits for the answer"
+          echo "afk notify '<json>'  tells the user something short, without waiting"
+          echo "afk answer <id>      the answer to an earlier question, if there is one"
+          echo "afk cancel <id>      withdraws a question"
         }
         send() {
           kind=$1; shift
           if [ $# -gt 0 ]; then text=$1; elif [ -t 0 ]; then usage; exit 2; else text=$(cat); fi
-          name="$kind-$$-$(date +%s)"; umask 077
+          name="$kind-${id:-$$-$(date +%s)}"; umask 077
           printf '%s\n' "$text" > "$folder/.$name" && mv "$folder/.$name" "$folder/$name.json" || exit 1
           tries=0
           while [ -e "$folder/$name.json" ]; do
             if [ $tries -ge 100 ]; then rm -f "$folder/$name.json"; echo "AFK did not answer. Is it open?" >&2; exit 1; fi
             tries=$((tries + 1)); sleep 0.1
           done
-          [ -e "$folder/$name.json.rejected" ] || { echo "Done."; exit 0; }
+          [ -e "$folder/$name.json.rejected" ] || return 0
           sleep 0.2; cat "$folder/$name.error.txt" >&2
           rm -f "$folder/$name.json.rejected" "$folder/$name.error.txt"; exit 1
         }
+        valid() { case $1 in ""|*[!A-Za-z0-9-]*) return 1 ;; esac; }
+        # Reading an answer removes it, which tells AFK it arrived.
+        answer() {
+          file="$folder/Decisions/$question.json"
+          [ -e "$file" ] || return 2
+          text=$(cat "$file") && rm -f "$file"; printf '%s\n' "$text"
+          case $text in *'"outcome":"answered"'*) exit 0 ;; *) exit 3 ;; esac
+        }
+        # Everything that started this command. Once any of it is gone nobody would read the answer, so it is left for AFK.
+        parents() {
+          pid=$PPID; list=; count=0
+          while [ "${pid:-1}" -gt 1 ]; do
+            list="${list:+$list,}$pid"; count=$((count + 1)); pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+          done
+        }
+        heard() { [ $count -eq 0 ] || [ "$(ps -o pid= -p "$list" | wc -l)" -eq $count ]; }
+        session=; if valid "$AFK_SESSION"; then session="-$AFK_SESSION"; fi
         case $1 in
           state) cat "$folder/state.json" ;;
           help) cat "$folder/README.md" ;;
-          change|run) send "$@" ;;
+          change|run) id=; send "$@"; echo "Done." ;;
+          notify) shift; id="$(uuidgen)$session"; send notify "$@"; echo "Done." ;;
+          ask)
+            shift; parents; question=$(uuidgen); id="$question$session"; send ask "$@"
+            echo "Waiting for the user. Question id: $question" >&2
+            while heard; do answer; sleep 1; done; exit 1 ;;
+          answer) valid "$2" || { usage; exit 2; }; question=$2; answer; echo "Not answered yet." >&2; exit 2 ;;
+          cancel) valid "$2" || { usage; exit 2; }; id=$2; send cancel "{}"; echo "Done." ;;
           *) usage; exit 2 ;;
         esac
 
@@ -236,7 +285,7 @@ struct AgentInbox {
             "",
             "In an AFK terminal, use the `afk` command. Elsewhere it is `\(folder.path)/bin/afk`.",
             "",
-            "- `afk state` prints every profile, group, open session and bot with its id, name and activity (`working`, `ready` or `idle`). Run it first.",
+            "- `afk state` prints every profile, group, open session and bot with its id, name and activity (`working`, `ready` or `idle`), and the questions waiting. Run it first.",
             "- `afk change '<json>'` applies one change, or a list of up to \(maxItems) in order: `[{…}, {…}]`. It prints `Done.`, or why not; in a list the rest is still applied. It also reads the JSON from standard input.",
             "- `afk run '<json>'` is the same for changes that carry a command to execute: `command`, `precheck` or `actions`, or that move an existing command to another `folder`. Claude Code asks the user first.",
             "",
@@ -245,6 +294,26 @@ struct AgentInbox {
             "",
             "Writing the same JSON to a file in this folder also works: AFK deletes it once applied, or renames it to",
             "`<name>.json.rejected` and writes the reason to `<name>.error.txt`.",
+            "",
+            "## Asking and telling the user",
+            "",
+            "`afk ask '<json>'` shows a question on the Mac and the iPhone and waits. Run it as a background command, so you are told when it ends; it can take hours.",
+            "",
+            "```json",
+            "{\"title\": \"Merge PR #42?\", \"detail\": \"CI is green and Ana approved. It changes the login timeout.\", \"recommended\": \"yes\", \"link\": \"https://github.com/acme/api/pull/42\", \"key\": \"pr-42\"}",
+            "```",
+            "",
+            "- Yes or no is the default. `\"options\": [\"Now\", \"Tonight\"]` offers 2 to 6 answers, `\"multiple\": true` lets the user pick several, `\"ok\": true` only asks to confirm they read it.",
+            "- `title` is the decision itself, at most \(Decision.titleLimit) characters. `detail` is what they need to decide, at most \(Decision.detailLimit). `key` names the subject: asking again with it replaces the waiting question.",
+            "- `urgent` also shows it during the user's quiet hours; `expires` is in minutes (a day by default).",
+            "- It prints `{\"answer\":\"yes\",\"outcome\":\"answered\",…}` and exits 0. Exit 3 means the user did not decide (`dismissed`, `expired`, `withdrawn`): that is not a yes.",
+            "- If your command stopped waiting, `afk answer <id>` prints the answer once. A bot is opened again with it instead.",
+            "- `afk cancel <id>` withdraws a question that no longer matters, for example because the user answered in the terminal.",
+            "- `afk notify '{\"title\": \"Deploy finished\", \"detail\": \"…\"}'` needs no answer.",
+            "",
+            "Interrupt only for a decision that blocks you or news the user would want right now. Progress, routine results and",
+            "\"nothing found\" stay in the terminal. Never ask what you can find out yourself, and never put secrets in a question.",
+            "When and how these appear is `notifications` in `afk.json`.",
             "",
             "## Bots",
             "",
