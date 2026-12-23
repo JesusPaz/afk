@@ -248,8 +248,8 @@ public final class HostController: ObservableObject {
             // On another failure create shows why; the terminal stays saved for the next launch.
             guard create(id: item.id, profile: profile, groupID: groupID, directory: directory.map { URL(fileURLWithPath: $0) }, deferStart: true) != nil else { continue }
             if let claude { pendingStarts[item.id]?.command = claude.resumeCommand; resuming[item.id] = (claude, 0) }
-            // A bot picks up its own conversation, whatever its terminal was last doing.
-            if let bot { pendingStarts[item.id]?.command = bot.command() }
+            // A bot picks up its own conversation, whatever its terminal was last doing, but never in another folder.
+            if let bot { pendingStarts[item.id]?.command = bot.directory == nil || startDirectory(GroupStart(directory: bot.directory)) != nil ? bot.command() : nil }
             unrestored.removeAll { $0.id == item.id }
         }
         if limited {

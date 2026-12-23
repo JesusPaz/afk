@@ -119,6 +119,19 @@ import AFKCore
         XCTAssertFalse(try XCTUnwrap(second.sessions.first { $0.id == plain.id }).isMain)
     }
 
+    func testABotWhoseFolderIsGoneDoesNotRunElsewhereAfterRelaunch() async throws {
+        let first = host(restore: true), folder = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var bot = Bot(name: "Logs", instructions: "x"); bot.directory = folder.path
+        XCTAssertTrue(first.saveBot(bot)); XCTAssertNotNil(first.openBot(id: bot.id))
+        first.prepareToQuit(); first.shutdown()
+        try FileManager.default.removeItem(at: folder)
+        let second = host(restore: true)
+        second.restoreSessions()
+        await wait { second.sessions.first?.lastDirectory != nil }
+        XCTAssertNil(try XCTUnwrap(second.sessions.first).startCommand)
+    }
+
     func testOneMainSessionPerGroupListedFirst() throws {
         let host = host()
         let group = try XCTUnwrap(host.createGroup(name: "G")), other = try XCTUnwrap(host.createGroup(name: "H"))
