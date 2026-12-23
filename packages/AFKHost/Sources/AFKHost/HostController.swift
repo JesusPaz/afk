@@ -34,7 +34,7 @@ public final class HostController: ObservableObject {
     @Published public private(set) var agents: [ScheduledAgent] = []
     // The session each agent last opened, so a run that is still going is never started twice.
     private var agentSessions: [String: String] = [:]
-    private var agentsStarting: Set<String> = []
+    private(set) var agentsStarting: Set<String> = []
     let agentInbox: AgentInbox?
     @Published public internal(set) var bots: [Bot] = []
     // Bots waiting for a precheck or for their previous terminal to end.
@@ -456,10 +456,10 @@ public final class HostController: ObservableObject {
         organizationChanged()
     }
     public func deleteGroup(id: String) {
-        if let index = groups.firstIndex(where: { $0.id == id }) { deletedGroupPositions = [id: index] }
+        if let index = groups.firstIndex(where: { $0.id == id }) { deletedGroupPositions[id] = index }
         groups.removeAll { $0.id == id }
         groupProfiles.removeValue(forKey: id)
-        deletedGroupStarts = groupStarts.removeValue(forKey: id).map { [id: $0] } ?? [:]
+        deletedGroupStarts[id] = groupStarts.removeValue(forKey: id)
         for session in sessions where session.groupID == id { place(session, groupID: nil) }
         organizationChanged()
     }
@@ -489,9 +489,15 @@ public final class HostController: ObservableObject {
     /// Moves it to a place among its neighbors, counting from 1.
     func moveSession(id: String, position: Int) {
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        let slots = sessions.indices.filter { sessions[$0].profile == session.profile && sessions[$0].groupID == session.groupID && sessions[$0].isHidden == session.isHidden }
-        var peers = slots.map { sessions[$0] }.filter { $0.id != id }
-        peers.insert(session, at: max(0, min(peers.count, position - 1)))
+        // Only what the sidebar lists there, in its order: the main session is always first.
+        let slots = sessions.indices.filter {
+            let peer = sessions[$0]
+            return peer.id == id || (peer.profile == session.profile && peer.groupID == session.groupID && peer.isHidden == session.isHidden
+                && peer.running && peer.botID == nil && !removalRequested.contains(peer.id))
+        }
+        let others = slots.map { sessions[$0] }.filter { $0.id != id }
+        var peers = others.filter(\.isMain) + others.filter { !$0.isMain }
+        peers.insert(session, at: min(peers.count, max(1, position) - 1))
         for (slot, peer) in zip(slots, peers) { sessions[slot] = peer }
         organizationChanged()
     }
@@ -499,7 +505,7 @@ public final class HostController: ObservableObject {
         guard let group = groups.first(where: { $0.id == id }) else { return }
         let slots = groups.indices.filter { profile(forGroup: groups[$0].id) == profile(forGroup: id) }
         var peers = slots.map { groups[$0] }.filter { $0.id != id }
-        peers.insert(group, at: max(0, min(peers.count, position - 1)))
+        peers.insert(group, at: min(peers.count, max(1, position) - 1))
         for (slot, peer) in zip(slots, peers) { groups[slot] = peer }
         organizationChanged()
     }
@@ -791,7 +797,7 @@ public final class HostController: ObservableObject {
             var problems: [String] = []
             for (index, item) in items.enumerated() {
                 let problem: String?
-                if let item { problem = inbox.isLimited(file) && item.runsCommands ? AgentInbox.Rejection.needsRun.rawValue : apply(item) }
+                if let item { problem = inbox.isLimited(file) && needsPermission(item) ? AgentInbox.Rejection.needsRun.rawValue : apply(item) }
                 else { problem = AgentInbox.Rejection.unreadable.rawValue }
                 if let problem { problems.append(items.count == 1 ? problem : "Item \(index + 1): \(problem)") }
             }

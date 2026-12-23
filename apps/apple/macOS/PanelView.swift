@@ -130,6 +130,15 @@ struct CustomizeSheet: View {
             Toggle(L10n.text("Enseñar a Claude Code a cambiar AFK"), isOn: Binding(get: { customizer.claudeKnowsAFK }, set: customizer.setClaudeKnowsAFK))
             Text(L10n.text("Añade una skill y permisos a tu Claude Code. Cualquier conversación podrá abrir, cerrar, renombrar y agrupar terminales, manejar bots y cambiar la apariencia sin preguntarte. Para ejecutar comandos nuevos sí te pedirá permiso."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !customizer.unchangedSettings.isEmpty {
+                Text(L10n.format("AFK no pudo cambiar %@. Añade o quita tú estos permisos: %@", customizer.unchangedSettings.joined(separator: ", "), Customizer.claudeRules))
+                    .font(.caption).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if customizer.lacksPermissions {
+                HStack {
+                    Text(L10n.text("Claude Code aún te preguntará cada vez.")).font(.caption).foregroundStyle(.orange)
+                    Button(L10n.text("Añadir permisos")) { customizer.setClaudeKnowsAFK(true) }.controlSize(.small)
+                }
+            }
             HStack {
                 Button(L10n.text("Abrir carpeta")) { NSWorkspace.shared.open(customizer.folder) }
                 Button(L10n.text("Volver al original…")) { resetting = true }.disabled(customizer.look == Look())

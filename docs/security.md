@@ -81,7 +81,8 @@ or universally more secure than another product.
   rules in your Claude Code settings, keeping the rest of the file, and removes them when
   turned off.
 - `afk change` therefore runs without asking, so AFK rejects anything in it that carries a
-  command to execute (`command`, `precheck`, `actions`); those need `afk run`, which Claude
+  command to execute (`command`, `precheck`, `actions`) or moves an existing one to another
+  folder; those need `afk run`, which Claude
   Code asks about. A misled Claude could still close, rename or hide terminals, start a
   bot you already have, or open Claude Code with a prompt, always under your own Claude
   Code permissions. Prompts can never become Claude Code options.

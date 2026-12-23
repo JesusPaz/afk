@@ -670,3 +670,6 @@
 "¿Volver a la apariencia original?" = "Restore the original look?";
 "La carpeta de la acción %@ no existe." = "The folder of the action %@ doesn’t exist.";
 "El bot está comprobando si hay trabajo. Inténtalo en un momento." = "The bot is checking whether there is work. Try again in a moment.";
+"AFK no pudo cambiar %@. Añade o quita tú estos permisos: %@" = "AFK couldn’t change %@. Add or remove these permissions yourself: %@";
+"Claude Code aún te preguntará cada vez." = "Claude Code will still ask you each time.";
+"Añadir permisos" = "Add Permissions";

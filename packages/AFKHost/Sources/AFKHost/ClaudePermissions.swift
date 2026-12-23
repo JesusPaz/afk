@@ -8,7 +8,11 @@ enum ClaudePermissions {
     /// `afk run`, which can carry commands, is left out on purpose.
     static let rules = ["Skill(afk)", "Bash(afk state)", "Bash(afk help)", "Bash(afk change *)"]
 
-    @discardableResult static func set(_ on: Bool, in file: URL) -> Bool {
+    static func granted(in file: URL) -> Bool {
+        guard let text = try? String(contentsOf: file, encoding: .utf8), let settings = object(text), let allow = with(settings, { $0 })?.allow else { return false }
+        return rules.allSatisfy(allow.contains)
+    }
+    static func set(_ on: Bool, in file: URL) -> Bool {
         // Dotfiles are often links; writing atomically over one would replace it.
         let file = file.resolvingSymlinksInPath(), manager = FileManager.default
         guard manager.fileExists(atPath: file.path) else {
@@ -34,7 +38,7 @@ enum ClaudePermissions {
         let missing = rules.filter { !wanted.allow.contains($0) }.map { "\"\($0)\"" }.joined(separator: ", ")
         guard !missing.isEmpty else { return text }
         let places = [
-            (#""permissions"\s*:\s*\{[^{}]*?"allow"\s*:\s*\["#, missing + (wanted.allow.isEmpty ? "" : ", ")),
+            (#""permissions"\s*:\s*\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*?"allow"\s*:\s*\["#, missing + (wanted.allow.isEmpty ? "" : ", ")),
             (#""permissions"\s*:\s*\{"#, "\"allow\": [\(missing)]" + (wanted.permissions.isEmpty ? "" : ", ")),
             (#"^\s*\{"#, "\"permissions\": {\"allow\": [\(missing)]}" + (settings.isEmpty ? "" : ", "))
         ]

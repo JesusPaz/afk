@@ -324,6 +324,17 @@ import AFKCore
             let answer = try await afk(["change", item], host)
             XCTAssertEqual(answer.text, AgentInbox.Rejection.needsRun.rawValue + "\n", item)
         }
+        // Nor choose the folder where a command that is already here runs.
+        let web = try XCTUnwrap(host.createGroup(name: "Web", start: GroupStart(directory: root.path, command: "true")))
+        XCTAssertTrue(host.saveAgent(ScheduledAgent(name: "A", groupID: group.id, prompt: "x", time: 0, weekdays: [1], precheck: "true")))
+        var checked = Bot(name: "B", instructions: "x"); checked.precheck = "true"; XCTAssertTrue(host.saveBot(checked))
+        for item in [#"{"type":"session","group":"web","folder":"/tmp"}"#, #"{"type":"group","id":"\#(web.id)","folder":"/tmp"}"#, #"{"type":"group","id":"\#(group.id)","folder":"/tmp"}"#,
+                     #"{"type":"bot","id":"\#(checked.id)","folder":"/tmp"}"#, #"{"type":"agent","id":"\#(host.agents[0].id)","group":"Web"}"#] {
+            let answer = try await afk(["change", item], host)
+            XCTAssertEqual(answer.text, AgentInbox.Rejection.needsRun.rawValue + "\n", item)
+        }
+        XCTAssertEqual(host.groupStarts[web.id]?.directory, root.path)
+        host.deleteBot(id: checked.id); host.deleteAgent(id: host.agents[0].id)
         XCTAssertTrue(host.sessions.isEmpty); XCTAssertTrue(host.bots.isEmpty); XCTAssertTrue(host.agents.isEmpty); XCTAssertNil(host.groupStarts[group.id]?.command)
         let run = try await afk(["run", #"{"type":"session","name":"T","command":"true"}"#], host)
         XCTAssertEqual(run.code, 0, run.text); XCTAssertEqual(host.sessions.first?.startCommand, "true")
@@ -349,6 +360,41 @@ import AFKCore
         XCTAssertEqual(try drop(#"{"type":"agent","id":"\#(agent.id)","delete":true}"#, host), AgentInbox.Rejection.unknownAgent.rawValue)
     }
 
+    func testAnswersSayWhetherItReallyHappened() throws {
+        let host = host(); host.readAgentInbox()
+        typealias Why = AgentInbox.Rejection
+        let first = try XCTUnwrap(host.createGroup(name: "One", start: GroupStart(directory: root.path, command: "true"))), second = try XCTUnwrap(host.createGroup(name: "Two"))
+        XCTAssertEqual(try drop(#"{"type":"group","name":"One","delete":true}"#, host), Why.unknownGroup.rawValue)
+        XCTAssertEqual(host.groups.count, 2, "A name to delete never creates a group")
+        host.deleteGroup(id: first.id)
+        XCTAssertNil(try drop(#"{"type":"group","id":"\#(second.id)","delete":true}"#, host))
+        host.restoreGroup(first, sessionIDs: [])
+        XCTAssertEqual(host.groupStarts[first.id]?.command, "true", "Undo still knows the first one")
+        // A run that cannot start is not «Done».
+        var bot = Bot(name: "B", instructions: "x"); bot.directory = root.appendingPathComponent("gone").path
+        XCTAssertTrue(host.saveBot(bot))
+        XCTAssertEqual(try drop(#"{"type":"bot","id":"\#(bot.id)","run":true}"#, host), Why.didNotStart.rawValue)
+        XCTAssertEqual(try drop(#"{"type":"bot","id":"\#(bot.id)","open":true}"#, host), Why.didNotStart.rawValue)
+        XCTAssertEqual(try drop(#"{"type":"bot","id":"\#(bot.id)","run":true,"restart":true}"#, host), Why.oneAtATime.rawValue)
+        XCTAssertNil(try drop(#"{"type":"bot","id":"\#(bot.id)","folder":"\#(root.path)","run":true}"#, host))
+        XCTAssertEqual(try drop(#"{"type":"bot","id":"\#(bot.id)","run":true}"#, host), Why.alreadyRunning.rawValue)
+        XCTAssertTrue(host.saveAgent(ScheduledAgent(name: "A", groupID: first.id, prompt: "old", time: 0, weekdays: [1])))
+        XCTAssertNil(try drop(#"{"type":"agent","id":"\#(host.agents[0].id)","prompt":"new","run":true}"#, host))
+        XCTAssertEqual(host.agents[0].prompt, "new"); XCTAssertTrue(host.sessions.last?.startCommand?.contains("'new'") == true)
+    }
+
+    func testPositionCountsWhatTheSidebarShows() throws {
+        let host = host(); host.readAgentInbox()
+        let bot = Bot(name: "B", instructions: "x"); XCTAssertTrue(host.saveBot(bot)); _ = try XCTUnwrap(host.openBot(id: bot.id))
+        let a = try XCTUnwrap(host.create()), b = try XCTUnwrap(host.create()), c = try XCTUnwrap(host.create())
+        func shown() -> [String] { host.sessions.filter { $0.botID == nil }.map(\.id) }
+        XCTAssertNil(try drop(#"{"type":"session","id":"\#(c.id)","position":2}"#, host)); XCTAssertEqual(shown(), [a.id, c.id, b.id])
+        XCTAssertNil(try drop(#"{"type":"session","id":"\#(b.id)","position":\#(Int.min)}"#, host)); XCTAssertEqual(shown(), [b.id, a.id, c.id])
+        XCTAssertNil(try drop(#"{"type":"session","id":"\#(b.id)","position":\#(Int.max)}"#, host)); XCTAssertEqual(shown(), [a.id, c.id, b.id])
+        let group = try XCTUnwrap(host.createGroup(name: "G"))
+        XCTAssertNil(try drop(#"{"type":"group","id":"\#(group.id)","position":\#(Int.min)}"#, host))
+    }
+
     func testTheAfkCommandIsFoundInItsTerminals() async throws {
         let host = host(); host.readAgentInbox()
         let session = try XCTUnwrap(host.create())
@@ -360,7 +406,7 @@ import AFKCore
         let rules = ClaudePermissions.rules
         for text in ["{}", "{\n  \"model\": \"opus\",\n  \"env\": {\"A\": \"1\"}\n}\n", #"{"permissions": {}}"#, #"{"permissions": {"deny": ["Read(./{a,b})"], "allow": ["Bash(ls)"]}, "z": 1.50}"#,
                      #"{"permissions": {"allow": []}}"#, "{\"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\",\n      \"Bash(afk state)\"\n    ]\n  }, \"a\": [1]}"] {
-            guard let added = ClaudePermissions.adding(to: text) else { XCTAssertTrue(text.contains("deny"), text); continue }
+            guard let added = ClaudePermissions.adding(to: text) else { XCTFail(text); continue }
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(added.utf8)) as? [String: Any])
             let allow = try XCTUnwrap((object["permissions"] as? [String: Any])?["allow"] as? [String])
             XCTAssertTrue(rules.allSatisfy(allow.contains)); XCTAssertEqual(Set(allow).count, allow.count)
@@ -369,6 +415,15 @@ import AFKCore
             XCTAssertFalse(removed.contains("afk"))
         }
         XCTAssertNil(ClaudePermissions.adding(to: "{ // a comment\n}"), "A file it cannot read stays as it is")
+        let account = root.appendingPathComponent(".claude"), settings = account.appendingPathComponent("settings.json")
+        try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
+        try Data("{ // mine\n}".utf8).write(to: settings)
+        let customizer = Customizer(folder: customize, agentFolder: inbox) { [account] }
+        customizer.setClaudeKnowsAFK(true)
+        XCTAssertEqual(customizer.unchangedSettings, [settings.path]); XCTAssertTrue(customizer.lacksPermissions)
+        XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), "{ // mine\n}")
+        try Data("{}".utf8).write(to: settings); customizer.setClaudeKnowsAFK(true)
+        XCTAssertEqual(customizer.unchangedSettings, []); XCTAssertFalse(customizer.lacksPermissions)
         // Through a link, as dotfiles usually are.
         let real = root.appendingPathComponent("real.json"), link = root.appendingPathComponent("settings.json")
         try Data(#"{"model": "opus"}"#.utf8).write(to: real)

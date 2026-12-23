@@ -111,8 +111,11 @@ struct AgentInbox {
         case botsFull = "AFK already has 24 bots."
         case cannotOpen = "AFK could not open the terminal: check the session limit, and that command is one line."
         case sessionBusy = "That terminal is working, so closing it would lose work. Ask the user, then add \"force\": true."
+        case alreadyRunning = "It is still working or starting. Nothing changed about its run; try again later."
+        case didNotStart = "It could not start: check its folder and AFK's session limit."
+        case oneAtATime = "Use only one of run, open and restart."
         case invalidProfile = "A new profile needs a name that no other profile has."
-        case needsRun = "This would run a command. Send it with `afk run`, which asks the user first."
+        case needsRun = "This would run a command, or run an existing one in another folder. Send it with `afk run`, which asks the user first."
         case missingFolder = "That folder does not exist on this Mac."
         case full = "AFK already has 32 agents."
     }
@@ -235,7 +238,7 @@ struct AgentInbox {
             "",
             "- `afk state` prints every profile, group, open session and bot with its id, name and activity (`working`, `ready` or `idle`). Run it first.",
             "- `afk change '<json>'` applies one change, or a list of up to \(maxItems) in order: `[{…}, {…}]`. It prints `Done.`, or why not; in a list the rest is still applied. It also reads the JSON from standard input.",
-            "- `afk run '<json>'` is the same for changes that carry a command to execute: `command`, `precheck` or `actions`. Claude Code asks the user first.",
+            "- `afk run '<json>'` is the same for changes that carry a command to execute: `command`, `precheck` or `actions`, or that move an existing command to another `folder`. Claude Code asks the user first.",
             "",
             "Do what the user asked without asking again, all of it in one list. Your own terminal's session id is in the `AFK_SESSION` environment variable.",
         ] + (customizeFolder.map { ["Colors, layout, extra commands, panels and languages are in \($0.path); its README.md explains them."] } ?? []) + [
@@ -274,6 +277,7 @@ struct AgentInbox {
             "Add `id` to change one. `color` is \(SessionGroup.colors.joined(separator: ", ")) or `#RRGGBB`; `symbol` is any SF Symbol name; `emoji` replaces it.",
             "New terminals in the group start in `folder` and run `command`.",
             "`\"position\": 1` puts it first. `\"delete\": true` removes the group; its terminals stay open, in no group.",
+            "`id` is required to change or delete one.",
             "A new profile is `{\"type\": \"profile\", \"name\": \"Client\"}`.",
             "",
             "## Sessions",

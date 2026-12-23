@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 import AFKCore
@@ -13,7 +14,16 @@ private struct SessionDrag: Codable, Transferable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var host: HostController?
+    @MainActor var host: HostController? {
+        didSet {
+            // A terminal asked for while the window is closed needs one; reopening the app makes it.
+            shown = host?.$shown.sink { id in
+                guard id != nil, !NSApp.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) else { return }
+                NSWorkspace.shared.open(Bundle.main.bundleURL)
+            }
+        }
+    }
+    private var shown: AnyCancellable?
     private var waitingForTermination = false
     // Set by macOS on the quit request when logging out, restarting or shutting down.
     private var systemQuit: Bool {
@@ -718,7 +728,13 @@ struct MacWorkspace: View {
             // An empty group stays selected while it has no terminals of its own.
             if let selected, selected != WorkspaceItem.overview, selectedBot == nil, !next.contains(selected), selectedGroupID == nil || !visible(groupID: selectedGroupID).isEmpty { self.selected = nil }
         }
-        .onChange(of: host.shown) { _, id in
+        .onChange(of: selectionLeft) { _, left in
+            // Hidden or closed by Claude Code or an iPhone: move on, as when it is done here.
+            guard left, let id = selected else { return }
+            let groupID = host.sessions.first { $0.id == id }?.groupID
+            selected = (navigationOrder.first { $0.groupID == groupID } ?? navigationOrder.first).map { WorkspaceItem.session($0).tag }
+        }
+        .onChange(of: host.shown, initial: true) { _, id in
             guard let id else { return }
             if let session = host.sessions.first(where: { $0.id == id && $0.running }) { open(session) }
             host.shown = nil
@@ -977,6 +993,9 @@ struct MacWorkspace: View {
         }
     }
 
+    private var selectionLeft: Bool {
+        host.sessions.contains { $0.id == selected && ($0.isHidden || host.removalRequested.contains($0.id)) }
+    }
     /// The group whose color the window takes.
     private var currentGroup: SessionGroup? {
         selectedBot?.mark ?? host.groups.first { $0.id == selectedGroupID }

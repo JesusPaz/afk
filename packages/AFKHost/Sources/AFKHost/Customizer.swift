@@ -135,6 +135,14 @@ public final class Customizer: ObservableObject {
     /// A skill of the same name that the person wrote is never shown as ours, replaced or removed.
     private static func isOurs(_ file: URL) -> Bool { (try? String(contentsOf: file, encoding: .utf8))?.contains(skillMark) == true }
     public var claudeKnowsAFK: Bool { claudeFolders().contains { Self.isOurs(Self.skillFile($0)) } }
+    private static func settings(_ root: URL) -> URL { root.appendingPathComponent("settings.json") }
+    /// Settings files AFK could not edit, for the person to do it by hand.
+    @Published public private(set) var unchangedSettings: [String] = []
+    /// The skill is there without its permissions, as an earlier version left it, so Claude Code would keep asking.
+    public var lacksPermissions: Bool {
+        claudeFolders().contains { Self.isOurs(Self.skillFile($0)) && !ClaudePermissions.granted(in: Self.settings($0)) }
+    }
+    public static var claudeRules: String { ClaudePermissions.rules.joined(separator: ", ") }
     /// Adds or removes a Claude Code skill, so any session can change AFK when asked.
     public func setClaudeKnowsAFK(_ on: Bool) {
         for root in claudeFolders() {
@@ -144,7 +152,9 @@ public final class Customizer: ObservableObject {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? Data(skill.utf8).write(to: file, options: .atomic)
             } else if Self.isOurs(file) { try? FileManager.default.removeItem(at: file); rmdir(directory.path) }
-            ClaudePermissions.set(on, in: root.appendingPathComponent("settings.json"))
+            let settings = Self.settings(root)
+            unchangedSettings.removeAll { $0 == settings.path }
+            if !ClaudePermissions.set(on, in: settings) { unchangedSettings.append(settings.path) }
         }
         objectWillChange.send()
     }
