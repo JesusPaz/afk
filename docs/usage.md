@@ -94,6 +94,37 @@ do, and Claude does not start. **Start over** begins a new conversation, and so 
 changing its instructions or folder. Runs need the Mac awake and AFK open. Trusted
 iPhones can open, run, create and edit bots.
 
+## Questions and notifications
+
+Claude Code can ask you to decide something and carry on with your answer, so you need not
+watch its terminal. Each question is short: what to decide, a line or two of context, maybe
+a link, and its answers: **yes or no**, **one of several**, **several at once** or **OK**.
+
+- **On the Mac** it arrives as a notification with the answers as buttons. The bell in the
+  toolbar (⇧⌘A) lists what is waiting and what you answered before; the Dock shows the count.
+  macOS asks once whether AFK may show notifications.
+- **On a trusted iPhone** the questions are at the top of AFK's first screen, while the app is
+  open. There is no push notification yet: nothing arrives while the iPhone app is closed.
+- The first answer counts, on either device. Dismissing or ignoring a question is never a yes;
+  it expires after a day unless Claude sets another time.
+
+**Who asks.** Bots and scheduled agents are told to ask this way instead of stopping in their
+terminal. A bot whose terminal closed or restarted meanwhile is opened again with your answer.
+Any other Claude Code conversation does it once **Teach Claude Code to change AFK** is on; if
+you had turned it on before, choose **Add Permissions** there. In any AFK terminal,
+`afk ask '{"title": "Deploy now?"}'` works for your own scripts too.
+
+**Keeping it quiet.** Claude is told to interrupt only for decisions that block it or news you
+would want right away. AFK also enforces limits: short texts, five waiting questions and six
+notices an hour from each bot or terminal, and the same subject replaces its earlier question.
+
+In **Settings › Notifications** turn questions, notices or sound off, or set quiet hours:
+questions then wait and are shown together when they end, except urgent ones. Or ask Claude
+(“mute the AWS costs bot”, “no notifications after 9 pm”): it changes `notifications` in
+`afk.json`, explained in the customization folder's README. There, `command` runs a command of
+yours for each alert, for example to forward it to an app that does reach a locked iPhone.
+Whatever it forwards to can read the question, and you still answer in AFK.
+
 ## Customizing AFK
 
 Choose **Customize AFK** and say what you want: Claude Code opens in AFK's own folder,
@@ -126,7 +157,7 @@ answers within about a second.
 
 Behind it is the `afk` command, available in every AFK terminal: `afk state` lists what is
 open, `afk change` and `afk run` apply JSON, and `afk help` explains all of it. Other tools
-and your own scripts can use it too. The switch adds a skill and four rules to the
+and your own scripts can use it too. The switch adds a skill and eight rules to the
 `settings.json` of each of your Claude Code folders; turning it off removes them. New
 conversations pick it up.
 

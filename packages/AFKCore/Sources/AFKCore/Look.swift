@@ -40,6 +40,27 @@ public struct Look: Codable, Equatable {
             self.id = id; self.title = title; self.symbol = symbol; self.command = command; self.target = target; self.directory = directory
         }
     }
+    /// When and how Claude Code may interrupt. Nil means AFK's own default.
+    public struct Notifications: Codable, Equatable {
+        public var enabled: Bool?
+        /// Short messages that need no answer.
+        public var notices: Bool?
+        public var sound: Bool?
+        public var noticesPerHour: Int?
+        /// Minutes after midnight. Both or neither; `quietTo` before `quietFrom` runs past midnight.
+        public var quietFrom: Int?
+        public var quietTo: Int?
+        /// Names or ids of bots and terminals that may not interrupt.
+        public var muted: [String]?
+        /// The person's own command, run for each alert, such as one that forwards it to another app.
+        public var command: String?
+        public init() {}
+        public func isQuiet(_ date: Date, calendar: Calendar = .current) -> Bool {
+            guard let quietFrom, let quietTo else { return false }
+            let now = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+            return quietFrom <= quietTo ? (quietFrom..<quietTo).contains(now) : now >= quietFrom || now < quietTo
+        }
+    }
     public var accent: String?
     public var main: String?
     public var ready: String?
@@ -54,6 +75,8 @@ public struct Look: Codable, Equatable {
     /// Replacement titles for AFK's own words.
     public var names: [String: String] = [:]
     public var actions: [Action] = []
+    /// Optional, so a phone still reads the look of a Mac that predates it.
+    public var notifications: Notifications?
     public static let nameKeys = ["bots", "terminals", "main", "overview"]
     public static let actionLimit = 24
     public init() {}
@@ -66,6 +89,7 @@ public struct Look: Codable, Equatable {
     /// What a phone may see: the look and the names of the actions, never their commands or folders.
     public var forPhone: Look {
         var look = self
+        look.notifications = nil
         look.actions = actions.filter { $0.target == .new }.map { Action(id: $0.id, title: $0.title, symbol: $0.symbol, command: "") }
         return look
     }
@@ -73,7 +97,7 @@ public struct Look: Codable, Equatable {
     /// Reads what it can and explains the rest, so one mistake never discards the whole file.
     public static func parse(_ data: Data) -> (look: Look, problems: [String])? {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        var look = Look(), problems: [String] = []
+        var look = Look(), problems: [String] = [], notifications = Notifications()
         /// `apply` returns false when the value is not valid.
         func read(_ object: [String: Any], _ prefix: String, _ fields: [String: (needs: String, apply: (Any) -> Bool)]) {
             for (key, value) in object.sorted(by: { $0.key < $1.key }) {
@@ -98,7 +122,30 @@ public struct Look: Codable, Equatable {
         func section(_ prefix: String, _ fields: [String: (needs: String, apply: (Any) -> Bool)]) -> (String, (Any) -> Bool) {
             ("must be an object", { guard let inner = $0 as? [String: Any] else { return false }; read(inner, prefix + ".", fields); return true })
         }
+        func clock(_ value: Any) -> Int? {
+            let parts = ((value as? String) ?? "").split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
+            guard parts.count == 2, let hour = parts[0], let minute = parts[1], (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+            return hour * 60 + minute
+        }
+        let quiet: (needs: String, apply: (Any) -> Bool) = ("must be like {\"from\": \"22:00\", \"to\": \"07:00\"}", {
+            guard let hours = $0 as? [String: Any], hours.count == 2, let from = hours["from"].flatMap(clock), let to = hours["to"].flatMap(clock), from != to else { return false }
+            notifications.quietFrom = from; notifications.quietTo = to; return true
+        })
+        let muted: (needs: String, apply: (Any) -> Bool) = ("must list names or ids of bots and terminals", {
+            guard let names = $0 as? [String], names.count <= 64 else { return false }
+            notifications.muted = names; return true
+        })
+        let forward: (needs: String, apply: (Any) -> Bool) = ("must be a one-line command", {
+            guard let text = ($0 as? String)?.trimmingCharacters(in: .whitespaces), !text.isEmpty, text.count <= 1024, !text.contains(where: \.isNewline) else { return false }
+            notifications.command = text; return true
+        })
+        let notificationFields: [String: (needs: String, apply: (Any) -> Bool)] = [
+            "enabled": flag { notifications.enabled = $0 }, "notices": flag { notifications.notices = $0 }, "sound": flag { notifications.sound = $0 },
+            "noticesPerHour": number(0...60) { notifications.noticesPerHour = Int($0) },
+            "quiet": quiet, "muted": muted, "command": forward,
+        ]
         read(object, "", [
+            "notifications": section("notifications", notificationFields),
             "accent": color { look.accent = $0 }, "main": color { look.main = $0 },
             "ready": color { look.ready = $0 }, "phone": color { look.phone = $0 }, "window": color { look.window = $0 },
             "tint": number(0...1) { look.tint = $0 },
@@ -149,6 +196,7 @@ public struct Look: Codable, Equatable {
                 return true
             }),
         ])
+        if notifications != Notifications() { look.notifications = notifications }
         return (look, problems)
     }
 }

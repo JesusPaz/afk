@@ -98,7 +98,7 @@ public final class Customizer: ObservableObject {
         report(parsed.problems)
     }
     /// Changes some settings of `afk.json` and leaves the rest; null removes one. Nil when done, or why not.
-    func change(_ changes: [String: Any]) -> String? {
+    @discardableResult public func change(_ changes: [String: Any]) -> String? {
         func merged(_ old: [String: Any], _ new: [String: Any]) -> [String: Any] {
             new.reduce(into: old) { result, item in
                 if item.value is NSNull { result.removeValue(forKey: item.key) }
@@ -162,7 +162,7 @@ public final class Customizer: ObservableObject {
         """
         ---
         name: afk
-        description: Change the AFK terminal app this session may be running in. Use when the user asks to change AFK's colors, layout, buttons, panels or language, to create or edit AFK bots, groups or scheduled agents, to open, close, rename, group, move, hide or show AFK terminals and sessions, or to make a session a group's main session.
+        description: Change the AFK terminal app this session may be running in. Use when the user asks to change AFK's colors, layout, buttons, panels or language, to create or edit AFK bots, groups or scheduled agents, to open, close, rename, group, move, hide or show AFK terminals and sessions, or to make a session a group's main session. Also use it to ask the user for a decision or approval, or to tell them something important, when they may not be looking at this terminal, and when they ask to be notified.
         ---
 
         Use the `afk` command. Do what the user asked in one go, without asking again, then say what changed.
@@ -177,6 +177,14 @@ public final class Customizer: ObservableObject {
           {"type": "session", "id": "…", "close": true}
         ]
         ```
+
+        To reach the user on their Mac and iPhone, run `afk ask` as a background command; it ends when they answer:
+
+        ```sh
+        afk ask '{"title": "Merge PR #42?", "detail": "CI is green. It changes the login timeout.", "key": "pr-42"}'
+        ```
+
+        Yes or no by default; `"options": ["Now", "Tonight"]` for a choice, `"multiple": true` for several, `"ok": true` to confirm. Only a yes is a yes: exit 3 means they did not decide. `afk notify '{"title": "…"}'` needs no answer. Interrupt only for a decision that blocks you or news they would want right now; routine results stay in the terminal.
 
         `afk help` explains every field: groups, profiles, order, main sessions, bots, scheduled agents, look. Read it before anything not shown here. Changes that carry a command to execute go through `afk run`, which asks the user.
 
@@ -226,7 +234,12 @@ public final class Customizer: ObservableObject {
           "actions": [
             {"title": "Run tests", "symbol": "checkmark.circle", "command": "swift test", "target": "current"},
             {"title": "Logs", "symbol": "text.alignleft", "command": "kubectl logs -f deploy/api", "folder": "~/work"}
-          ]
+          ],
+          "notifications": {
+            "enabled": true, "notices": true, "sound": true, "noticesPerHour": 6,
+            "quiet": {"from": "22:00", "to": "07:00"}, "muted": ["AWS costs"],
+            "command": "curl -s -H \\"Title: $AFK_SOURCE\\" -d \\"$AFK_TITLE\\" https://ntfy.example.com/my-topic"
+          }
         }
         ```
 
@@ -234,6 +247,8 @@ public final class Customizer: ObservableObject {
         - `tint` (0 to 1) is how much the window takes the selected group's color; `window` fixes one color instead.
         - `density`: compact, regular, large. `activity`: bars, dot, text. `font` is an installed font's PostScript name.
         - `actions` appear under the bolt button. `target` is `new` (opens a terminal) or `current` (types into the selected one). `new` actions also show on trusted iPhones.
+        - `notifications`: what may interrupt you. `notices` are messages without a question, at most `noticesPerHour` from each bot or terminal. In `quiet` hours questions wait in the list and are shown when they end, except urgent ones. `muted` lists bots and terminals, by name or id, that may not interrupt.
+        - `notifications.command` also runs for each alert, for example to forward it to another app. It gets `AFK_TITLE`, `AFK_DETAIL`, `AFK_SOURCE`, `AFK_KIND`, `AFK_OPTIONS` and `AFK_LINK` in its environment; always quote them. Whoever receives it can read the question. Set it through `afk run`.
         - The look also applies on the iPhone, except the font and panels.
         - Keep text readable: at least 4.5:1 contrast between foreground and background.
 

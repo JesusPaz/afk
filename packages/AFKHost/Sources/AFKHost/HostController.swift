@@ -41,6 +41,12 @@ public final class HostController: ObservableObject {
     var botsStarting: Set<String> = []
     public let customizer: Customizer?
     private var lookSubscription: AnyCancellable?
+    /// What Claude Code asked or told the person.
+    public let decisions: DecisionCenter
+    /// Puts questions and notices in front of the person on this Mac.
+    public var alert: (([Decision]) -> Void)?
+    /// Asks the window to show the questions; it clears it.
+    @Published public var showsDecisions = false
     /// A terminal Claude Code asked to bring to the front; the window clears it.
     @Published public var shown: String?
     /// The terminal in front of the person on this Mac; finished work there needs no mark.
@@ -131,6 +137,7 @@ public final class HostController: ObservableObject {
     public init(preferences: UserDefaults = .standard, access: RemoteAccess? = nil, historyDirectory: URL? = nil, restoreFile: URL? = nil, agentFolder: URL? = nil, customizeFolder: URL? = nil) {
         self.historyDirectory = historyDirectory
         agentInbox = agentFolder.map(AgentInbox.init)
+        decisions = DecisionCenter(folder: agentFolder?.appendingPathComponent("Decisions"))
         customizer = customizeFolder.map { Customizer(folder: $0, agentFolder: agentFolder) }
         self.restoreFile = restoreFile
         self.preferences = preferences
@@ -145,6 +152,7 @@ public final class HostController: ObservableObject {
         restoreQueue = state?.sessions ?? []
         self.access = access ?? RemoteAccess(); history = AccessHistory(preferences: preferences)
         remoteAccessPaused = preferences.bool(forKey: "remoteAccessPaused")
+        connectDecisions()
         relay.onPairingEnded = { [weak self] in self?.pairing = nil }
         lockObserver = DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -540,6 +548,8 @@ public final class HostController: ObservableObject {
         guard let session = sessions.first(where: { $0.id == id }), !session.running else { return }
         session.flushOutput(); session.feed.synchronizeHistory(); persistOrganization()
         views = views.filter { $0.value.session != id }; access.remove(session: id)
+        // A bot outlives its terminal and still gets its answer.
+        decisions.withdraw { $0.botID == nil && $0.sessionID == id }
         session.onState = nil; session.onEvent = nil
         sessions.removeAll { $0.id == id }; removalRequested.remove(id); organizationChanged()
     }
@@ -730,6 +740,8 @@ public final class HostController: ObservableObject {
         customizer?.refresh()
         if ticks % 5 == 0 || agentInbox?.pending().isEmpty == false { readAgentInbox() }
         if ticks % 15 == 0 { runDueAgents(); runDueBots() }
+        decisions.tick(); deliverAnswers()
+        if ticks % 3600 == 1 { decisions.removeOldAnswers() }
     }
     // MARK: Scheduled agents
 
@@ -793,6 +805,7 @@ public final class HostController: ObservableObject {
         guard let inbox = agentInbox else { return }
         var answers: [(file: URL, problems: [String])] = []
         for file in inbox.pending() {
+            if let call = inbox.call(file) { answers.append((file, receive(call, file: file).map { [$0.rawValue] } ?? [])); continue }
             let items = inbox.read(file) ?? [nil]
             var problems: [String] = []
             for (index, item) in items.enumerated() {
@@ -821,13 +834,13 @@ public final class HostController: ObservableObject {
                       directory: groupID.flatMap { startDirectory(groupStarts[$0]) }, run: command)
     }
     /// Exit 0 within the timeout passes. Its output is discarded: AFK never keeps terminal contents.
-    nonisolated static func runPrecheck(_ command: String, directory: URL) async -> Bool {
+    nonisolated static func runPrecheck(_ command: String, directory: URL, adding extra: [String: String] = [:]) async -> Bool {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
             process.arguments = ["-lc", command]
             process.currentDirectoryURL = directory
-            process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("AFK_") && $0.key != "DATABASE_URL" }
+            process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("AFK_") && $0.key != "DATABASE_URL" }.merging(extra) { $1 }
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
             process.terminationHandler = { continuation.resume(returning: $0.terminationReason == .exit && $0.terminationStatus == 0) }
@@ -867,7 +880,7 @@ public final class HostController: ObservableObject {
         var m = Message("sessions"); m.sessions = visibleSessions(for: client); m.clientID = client; m.hostEpoch = hostEpoch
         m.canCreate = access.canCreate(client: client)
         // Agents run unattended, so only devices you trust with everything see or change them.
-        if access.isTrusted(client) { m.canManageAgents = true; m.agents = agents; m.bots = bots }
+        if access.isTrusted(client) { m.canManageAgents = true; m.agents = agents; m.bots = bots; m.decisions = decisions.pending }
         m.profiles = visibleProfiles(for: client, sessions: m.sessions ?? [])
         m.look = customizer?.look.forPhone
         if !access.isTrusted(client) { m.look?.actions = [] }
@@ -963,6 +976,7 @@ public final class HostController: ObservableObject {
         }
         if ["saveAgent", "deleteAgent", "runAgent", "draftAgent"].contains(m.type) { receiveAgent(m, client: client); return }
         if ["saveBot", "deleteBot", "openBot", "runBot", "restartBot", "runAction", "customize", "createMain"].contains(m.type) { receiveBot(m, client: client); return }
+        if m.type == "answerDecision" { receiveDecision(m, client: client); return }
         guard let session = sessions.first(where: { $0.id == m.sessionID }), access.level(client: client, session: session.id) != .none else { deny(client); return }
         if ["claim", "renew", "input", "resize"].contains(m.type), access.level(client: client, session: session.id) != .control { deny(client, session: session.id); return }
         if ["terminate", "closeAndRemove"].contains(m.type), !access.canClose(client: client, session: session.id) { deny(client, session: session.id); return }

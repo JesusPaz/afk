@@ -76,6 +76,11 @@ public struct Message: Codable {
     /// The Mac's customization, without any command.
     public var look: Look?
     public var actionID: String?
+    /// Questions waiting for the person. Sent only to trusted devices, like bots.
+    public var decisions: [Decision]?
+    public var decisionID: String?
+    /// The chosen options; absent dismisses the question without deciding.
+    public var answer: [String]?
     public init(_ type: String, sessionID: String? = nil) { self.type = type; self.sessionID = sessionID }
 }
 

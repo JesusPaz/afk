@@ -6,7 +6,8 @@ extension Bot {
     /// Typed into the bot's shell in its own folder, so a shell function that picks an account there still applies.
     /// Resuming fails when nothing was ever said, and then the same conversation starts from scratch.
     func command(prompt: String? = nil) -> String {
-        var rest = instructions.isEmpty ? "" : " --append-system-prompt " + ScheduledAgent.quoted(instructions)
+        let system = [instructions, ClaudePermissions.askingGuide].filter { !$0.isEmpty }.joined(separator: " ")
+        var rest = ClaudePermissions.askingOptions + ScheduledAgent.quoted(system)
         if let prompt { rest += " " + ScheduledAgent.quoted(prompt) }
         let fresh = "claude --session-id \(conversation)" + rest
         return started ? "claude --resume \(conversation)\(rest) || \(fresh)" : fresh
@@ -44,6 +45,7 @@ extension HostController {
         if let session = botSession(id) { closeAndRemove(id: session.id) }
         forgetUnrestored(bot: id)
         bots.removeAll { $0.id == id }; organizationChanged()
+        decisions.withdraw { $0.botID == id }
     }
     public func moveBot(id: String, offset: Int) {
         guard let index = bots.firstIndex(where: { $0.id == id }) else { return }
@@ -99,6 +101,21 @@ extension HostController {
             // The person may have started talking to it, or be halfway through a line.
             if let session = self.botSession(id), session.busy || (session.lastInput ?? .distantPast) > began { self.finishBot(id, .stillRunning) }
             else { self.reopenBot(id: id, prompt: bot.runPrompt) }
+        }
+    }
+    /// Opens a bot again with the answers it stopped waiting for, once it is free.
+    func deliverAnswers(now: Date = Date()) {
+        for (id, answers) in decisions.uncollected(now: now) {
+            guard let bot = bots.first(where: { $0.id == id }), !botsStarting.contains(id), existingDirectory(bot.directory) != nil else { continue }
+            let session = botSession(id)
+            if let session, session.busy || session.startCommand != nil || now.timeIntervalSince(session.lastInput ?? .distantPast) < Self.botQuiet { continue }
+            guard session != nil || !atSessionLimit else { continue }
+            let list = answers.map { item in
+                let answer = item.answer ?? []
+                return "\"\(item.title)\" -> " + (answer.isEmpty ? "none of them" : answer.joined(separator: ", "))
+            }.joined(separator: "; ")
+            answers.forEach { decisions.collected($0.id) }
+            reopenBot(id: id, prompt: "The user answered what you asked with afk ask: \(list). Act on it now.")
         }
     }
     /// Two Claude Code processes must never share a conversation, so the previous terminal ends first.
@@ -313,7 +330,8 @@ extension HostController {
                 .init(id: $0.id, name: $0.name, profile: $0.profile.rawValue, group: $0.groupID, main: $0.isMain, bot: $0.botID,
                       folder: $0.lastDirectory, activity: $0.activity.rawValue, command: $0.job, hidden: $0.isHidden)
             },
-            bots: bots)
+            bots: bots,
+            questions: decisions.pending.map { .init(id: $0.id, title: $0.title, source: $0.source, session: $0.sessionID, bot: $0.botID) })
     }
 
     func receiveBot(_ m: Message, client: String) {

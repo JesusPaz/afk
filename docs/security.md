@@ -87,6 +87,19 @@ or universally more secure than another product.
   bot you already have, or open Claude Code with a prompt, always under your own Claude
   Code permissions. Prompts can never become Claude Code options.
 - `afk` cannot read or type in other terminals.
+- `afk ask`, `notify`, `answer` and `cancel` also run without asking: the same switch allows
+  them, and AFK passes them as allowed tools to the bots and scheduled agents it opens. They
+  only show bounded text without control characters, and read answers. There is no command that
+  answers a question: that takes the Mac's window or notification, or a trusted iPhone. A locked
+  Mac asks for authentication before accepting an answer from a notification.
+- An answer is information for Claude, not an enforced permission. Claude Code's own permissions
+  still decide what it may do, and a misled Claude could ask a misleading question. Other
+  software running as your user could also write to the folder and forge one.
+- Questions and answers are kept in `Agents/Decisions` (owner-only): the last 50 finished ones,
+  and uncollected answers for up to a week. They reach only trusted phones, inside the encrypted
+  transport. macOS keeps delivered notifications in its own Notification Center.
+- `notifications.command` in `afk.json` is your own command and needs `afk run` to be set. It gets
+  the text in environment variables, never inside the command. It may send questions to a third party.
 - The agent folder (`~/Library/Application Support/AFK/Agents`) accepts JSON files
   from anything running as your user, which could already change AFK's preferences.
   Files are bounded (16 files, 16 KiB each), rejections are written as fixed text, and

@@ -163,6 +163,8 @@ final class RemoteModel: ObservableObject {
     @Published private(set) var canManageAgents = false
     @Published private(set) var agents: [ScheduledAgent] = []
     @Published private(set) var bots: [Bot] = []
+    /// What Claude Code waits for this person to decide.
+    @Published private(set) var decisions: [Decision] = []
     /// The Mac's own look. Kept while disconnected, so colors do not flash.
     @Published private(set) var look = Look()
     var profileBots: [Bot] { bots.filter { $0.profile == currentProfile?.id ?? "personal" } }
@@ -199,7 +201,7 @@ final class RemoteModel: ObservableObject {
         relay.onDisconnect = { [weak self] in
             guard let self else { return }
             let pendingInput = self.inputBuffer.hasPendingInput
-            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.canManageAgents = false; self.agents = []; self.bots = []; self.hostAvailable = false
+            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.canManageAgents = false; self.agents = []; self.bots = []; self.decisions = []; self.hostAvailable = false
             if let failure = self.relay.failure {
                 self.diagnostic = self.relay.diagnostic
                 self.sessionNotice = [pendingInput ? self.sessionNotice : nil, failure].compactMap { $0 }.joined(separator: "\n")
@@ -302,7 +304,7 @@ final class RemoteModel: ObservableObject {
     func claim() { guard canClaim else { return }; scrollback.returnToLive(); loadingHistory = false; relay.send(Message("claim", sessionID: selected)); objectWillChange.send() }
     func release() { cancelInput(); if owner == credentials?.clientID { relay.send(Message("release", sessionID: selected)) }; owner = "" }
     func leave() { release(); selected = nil; ready = false; clearHistory() }
-    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; canManageAgents = false; agents = []; bots = []; clearHistory() }
+    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; canManageAgents = false; agents = []; bots = []; decisions = []; clearHistory() }
     func resize(_ size: TerminalSize) {
         viewport = size
         sendSize()
@@ -372,6 +374,12 @@ final class RemoteModel: ObservableObject {
     func restartBot(_ id: String) { manage("restartBot") { $0.botID = id } }
     func openBot(_ id: String) { manage("openBot") { $0.botID = id } }
     func runAction(_ id: String) { manage("runAction") { $0.actionID = id; $0.profile = currentProfile?.id } }
+    /// Nil dismisses it, which decides nothing. It leaves the list at once; the Mac brings it back if it did not count.
+    func answer(_ id: String, _ answer: [String]?) {
+        guard hostAvailable, decisions.contains(where: { $0.id == id }) else { return }
+        decisions.removeAll { $0.id == id }
+        manage("answerDecision") { $0.decisionID = id; $0.answer = answer }
+    }
     func createMain(groupID: String) { manage("createMain") { $0.groupID = groupID } }
     func toggleMain(_ session: String) { manage("setMain") { $0.sessionID = session } }
     /// Opens Claude Code on the Mac to change AFK itself.
@@ -390,7 +398,7 @@ final class RemoteModel: ObservableObject {
         case "hostOffline": clearHistory(); cancelInput(); hostAvailable = false; ready = false; owner = ""; status = L10n.text("El Mac no está disponible")
         case "sessions":
             hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true; profiles = m.profiles ?? []
-            canManageAgents = m.canManageAgents == true; agents = m.agents ?? []; bots = m.bots ?? []; look = m.look ?? Look()
+            canManageAgents = m.canManageAgents == true; agents = m.agents ?? []; bots = m.bots ?? []; decisions = m.decisions ?? []; look = m.look ?? Look()
             acceptPendingCreate()
             // The Mac relaunched: the same session id now names a new shell, so start over.
             if let next = m.hostEpoch {

@@ -41,7 +41,7 @@ targets:
   AFKMacTests:
     type: bundle.unit-test
     platform: macOS
-    sources: [Shared, MacTests, macOS/PanelView.swift, Tests/TerminalLayoutTests.swift]
+    sources: [Shared, MacTests, macOS/PanelView.swift, macOS/Notifier.swift, Tests/TerminalLayoutTests.swift]
     dependencies:
       - package: AFK
         product: AFKCore

@@ -123,6 +123,18 @@ struct PhoneHome: View {
             }
         }
     }
+    /// Above everything else, from every profile: someone is waiting.
+    @ViewBuilder private var decisionSection: some View {
+        if !model.decisions.isEmpty {
+            Section {
+                ForEach(model.decisions) { item in
+                    let session = item.botID.flatMap(model.botSession) ?? model.sessions.first { $0.id == item.sessionID && $0.running }
+                    DecisionCard(decision: item, answer: { model.answer(item.id, $0) }, dismiss: { model.answer(item.id, nil) }, open: session.map { found in { opened = found } })
+                        .padding(.vertical, 6)
+                }
+            } header: { Text(L10n.text("Claude te necesita")) }
+        }
+    }
     private var profileEmpty: Bool {
         model.visibleSessions.isEmpty && groups.isEmpty && model.profileBots.isEmpty
             && !model.hiddenSessions.contains { model.currentProfile == nil || ($0.profile ?? "personal") == model.currentProfile?.id }
@@ -197,6 +209,7 @@ struct PhoneHome: View {
                     }
                 }.padding(.vertical, 2)
             }
+            decisionSection
             if model.profiles.count > 1 {
                 Section { profilePicker }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
