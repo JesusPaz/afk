@@ -18,13 +18,15 @@ enum AFKStyle {
         case "orange": return .orange
         case "pink": return .pink
         case "gray": return .secondary
-        default: return .blue
+        default: return Color(hex: token) ?? .blue
         }
     }
     #if os(macOS)
-    static var terminalFont: NSFont {
-        NSFont(name: "MesloLGSNFM-Regular", size: terminalFontSize)
-            ?? .monospacedSystemFont(ofSize: terminalFontSize, weight: .regular)
+    static var terminalFont: NSFont { terminalFont(Look.Terminal()) }
+    static func terminalFont(_ look: Look.Terminal) -> NSFont {
+        let size = look.fontSize.map { CGFloat($0) } ?? terminalFontSize
+        return look.font.flatMap { NSFont(name: $0, size: size) } ?? NSFont(name: "MesloLGSNFM-Regular", size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: .regular)
     }
     #endif
 }
@@ -80,10 +82,11 @@ struct TerminalCanvas: View {
     var active = true
     /// Phone only: a tap on the terminal asks for the input bar.
     var keyboardRequested: (() -> Void)?
+    @Environment(\.look) private var look
     var body: some View {
         surface
             .padding(Self.inset)
-            .background(AFKStyle.terminalBackground)
+            .background(look.terminalBackground)
             .overlay {
                 if feed.isRestoringHistory {
                     ProgressView(L10n.text("Recuperando historial…")).padding()
@@ -94,11 +97,11 @@ struct TerminalCanvas: View {
     #if os(iOS)
     private static let inset: CGFloat = 4
     private var surface: TerminalSurface {
-        TerminalSurface(feed: feed, editable: editable, input: input, resize: resize, active: active, keyboardRequested: keyboardRequested)
+        TerminalSurface(feed: feed, editable: editable, input: input, resize: resize, look: look.terminal, active: active, keyboardRequested: keyboardRequested)
     }
     #else
     private static let inset: CGFloat = 8
-    private var surface: TerminalSurface { TerminalSurface(feed: feed, editable: editable, input: input, resize: resize, active: active) }
+    private var surface: TerminalSurface { TerminalSurface(feed: feed, editable: editable, input: input, resize: resize, look: look.terminal, active: active) }
     #endif
 }
 

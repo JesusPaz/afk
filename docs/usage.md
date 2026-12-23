@@ -31,6 +31,11 @@ Everything in the Mac window works from the keyboard. **⌘/** shows this list i
 | Shortcut | Action |
 | --- | --- |
 | ⌘N | New session in the current group |
+| ⌘T | New plain terminal, in no group |
+| ⇧⌘B | New bot |
+| ⇧⌘O | Overview: every terminal of the profile, live |
+| ⌥⌘P | Show or hide your panel |
+| ⇧⌘, | Customize AFK |
 | ⌘W | Close the selected session: ↩ or type `yes` to confirm, esc to cancel |
 | ⇧⌘W | Close the window; sessions keep running |
 | ⌘K | Go to any terminal by name, folder, group or profile; ⇧⌘⌫ closes the highlighted one |
@@ -49,10 +54,66 @@ Everything in the Mac window works from the keyboard. **⌘/** shows this list i
 | ⌘, | Settings (live-session limit, reopening terminals, open at login) |
 | ⌘/ | Keyboard shortcuts |
 
-The toolbar **+** creates a session next to the selected one; hold it to create a
-group or profile. **Saved history** and **Devices** (where you pair an iPhone) are
-the buttons above the sidebar; click the remote access status at its bottom for
-**Connection**.
+The toolbar **+** creates a session next to the selected one; hold it for a plain
+terminal, bot, group or profile. At the bottom of the sidebar are the remote access
+status (click it for **Connection**), **Saved history**, **Devices** (where you pair an
+iPhone) and **Customize**.
+
+## Reading the window
+
+Each terminal is one line that only says what changes:
+
+- Moving bars and a time: its agent, such as Claude Code, is working.
+- **Done** in blue: it finished and you have not looked yet. Opening it on the Mac or the
+  iPhone clears it. Profile tabs count how many wait in the other profiles.
+- **iPhone** in amber: a phone is typing; the terminal's border turns amber too.
+- An eye: read-only here. The pill in the toolbar shows who types and switches with ⌘⇧L.
+- A crown: the group's main session. In plain terminals, the command that is running.
+
+The state comes from the title the agent gives its terminal, so an agent that does not
+animate its title shows nothing. The window takes a soft tint of the selected group's color.
+
+A **main session** is an ordinary session listed first in its group and in its own color,
+handy for the Claude that coordinates the others. Create it from the group's context menu,
+or choose **Make main session** on any session in a group. Each group has one.
+
+## Bots
+
+A bot is a Claude Code conversation with a name that is always in the sidebar and always
+does the same job. Choose **New bot** and start from a template (PR reviews, PRs to merge,
+cluster logs, missing alerts, alert tuning, AWS costs), describe the job and let Claude set
+it up, or write it yourself. The templates only read and report: they tell Claude not to
+post, merge or change anything until you approve. That is an instruction, not a lock; what
+Claude may do is still decided by your Claude Code permissions.
+
+A bot runs in its own folder, keeps one conversation, and picks it up after closing its
+terminal or restarting the Mac. It can run once a day or every few minutes between two
+times. A run sends the bot's message in its conversation; it is skipped while the bot is
+still working and waits while you are typing to it. A pre-check that fails means nothing to
+do, and Claude does not start. **Start over** begins a new conversation, and so does
+changing its instructions or folder. Runs need the Mac awake and AFK open. Trusted
+iPhones can open, run, create and edit bots.
+
+## Customizing AFK
+
+Choose **Customize AFK** and say what you want: Claude Code opens in AFK's own folder,
+`~/Library/Application Support/AFK/Customize`, and changes these files. AFK applies them
+within a second, with nothing to build; the folder's README explains each one, so you can
+also edit them by hand.
+
+- `afk.json`: colors, terminal palette and font, sidebar density and order, names, and your
+  own action buttons. Mistakes are explained in `afk.error.txt` and never lose the rest.
+- `Panels/<Name>.html`: your own view beside the terminal (Mac only).
+- `Templates/<name>.json`: more bot templates.
+- `Languages/<code>.json`: another language, or your own wording (Mac only).
+
+Colors, order, names and action buttons that open a new terminal also reach the iPhone.
+**Restore original** brings back AFK's look and keeps a copy of yours.
+
+Claude can also create and change bots, groups and sessions by writing files to
+`~/Library/Application Support/AFK/Agents`. Turn on **Teach Claude Code to change AFK** to
+install a small skill, so any conversation can do it when you ask. That folder's
+`state.json` lists what is open, which lets a main session organize the others.
 
 ## Typing and dictating from the iPhone
 
@@ -103,9 +164,9 @@ a group runs that group's start command in its folder. A trusted iPhone sees eve
 and group; any other iPhone, even one allowed to create sessions for a while, only sees the
 profiles and groups of the sessions shared with it, and can create there or in Personal.
 
-On Mac, use the profile tabs in the toolbar (or ⌘⌥← / ⌘⌥→, ⌃⌘1…9) to switch between
+On Mac, use the profile tabs at the top of the sidebar (or ⌘⌥← / ⌘⌥→, ⌃⌘1…9) to switch between
 **Personal**, **Work**, and custom profiles created with **+ → New profile…** in the
-toolbar; beyond four profiles the tabs become a menu. Switching back to a profile
+toolbar; beyond three profiles the tabs become a menu. Switching back to a profile
 reopens the terminal you last used there.
 Each profile shows its own groups, ungrouped sessions, hidden sessions and ended
 sessions. Existing organization starts in Personal. New groups and sessions belong
@@ -113,7 +174,7 @@ to the selected profile. Use **Move to profile** in a group or session's context
 menu; moving a group includes its sessions, while moving a single session removes
 it from its old group. Switching profiles clears the selected terminal and keeps
 all shells and renderers running without changing typing control.
-Ungrouped sessions sit at the top of the sidebar, before the groups. Drag sessions
+Ungrouped sessions sit in **Terminals**, before the groups. Drag sessions
 onto a group header or another session in that group to move them; drop them on an
 ungrouped session or on empty sidebar space to remove their group. Profile names, group assignments and the selected profile survive app
 relaunch; shells start again (see below).
@@ -254,7 +315,7 @@ reported when reading it. This does not guarantee recovery of unwritten output.
 
 ## Languages
 
-The Mac and iPhone apps support English and Spanish. Each app follows the device’s preferred languages (including regional variants such as es-CO and en-GB), with English as the fallback. macOS/iOS per-app language settings are supported; relaunch AFK after changing the language. No in-app language picker is required.
+The Mac and iPhone apps support English and Spanish. Each app follows the device’s preferred languages (including regional variants such as es-CO and en-GB), with English as the fallback. macOS/iOS per-app language settings are supported; relaunch AFK after changing the language. No in-app language picker is required. On the Mac you can [add another language](#customizing-afk).
 
 
 ## Current boundaries

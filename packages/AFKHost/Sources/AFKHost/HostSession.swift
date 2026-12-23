@@ -26,20 +26,66 @@ public final class HostSession: ObservableObject, Identifiable {
     @Published public internal(set) var groupID: String?
     @Published public internal(set) var profile: WorkspaceProfile = .personal
     @Published public internal(set) var isHidden = false
+    /// The group's main session: the same terminal, listed first and in its own color.
+    @Published public internal(set) var isMain = false
+    /// The bot whose conversation this terminal holds.
+    @Published public internal(set) var botID: String?
+    @Published public private(set) var activity = SessionActivity.idle
+    @Published public private(set) var workingSince: Date?
+    /// The command in front, for terminals without an agent.
+    @Published public private(set) var job: String?
+    /// True while an agent such as Claude Code owns the title.
+    @Published public private(set) var hasAgent = false
+    /// Whether the person has this terminal in front of them, so finished work needs no mark.
+    var isViewed: () -> Bool = { false }
+    /// When anyone last typed here.
+    private(set) var lastInput: Date?
+    /// Added to the shell's environment.
+    var environment: [String: String] = [:]
     @Published public private(set) var closing = false
     @Published public private(set) var inputError: String?
     public var name: String { userLabel ?? shownTitle ?? context ?? "Terminal · " + id.prefix(4).uppercased() }
-    // Claude Code and other TUIs animate a spinner glyph at the start of their title. Keep it in the
-    // sidebar as an activity cue, but not in the window title: every frame would relayout the toolbar.
-    public var windowTitle: String {
-        let title = name
+    // Claude Code and other agents put a glyph before their title: ✳ when idle, a spinner while working.
+    // It becomes `activity`; kept in the name, every spinner frame would redraw and republish the lists.
+    private static func splitGlyph(_ title: String) -> (glyph: UnicodeScalar?, text: String) {
         guard let first = title.unicodeScalars.first, title.dropFirst().first == " ",
-              first.properties.generalCategory == .otherSymbol || first == "\u{B7}" else { return title }
-        return String(title.dropFirst(2))
+              first.properties.generalCategory == .otherSymbol || first == "\u{B7}" else { return (nil, title) }
+        return (first, String(title.dropFirst(2)))
+    }
+    private func titleReported(_ title: String) {
+        let clean = SessionMetadata.clean(title), parts = clean.map(Self.splitGlyph)
+        if hasAgent != (parts?.glyph != nil) { hasAgent.toggle(); metadataChanged() }
+        setWorking(parts?.glyph.map { $0 != "\u{2733}" } ?? false)
+        if parts?.text != reportedTitle { reportedTitle = parts?.text; metadataChanged() }
+    }
+    func setWorking(_ working: Bool, now: Date = Date()) {
+        if working {
+            guard activity != .working else { return }
+            activity = .working; workingSince = now
+        } else {
+            guard activity == .working else { return }
+            // A blink between two turns, or work you watched, leaves nothing to come back to.
+            let worth = now.timeIntervalSince(workingSince ?? now) >= 3 && !isViewed()
+            activity = worth ? .ready : .idle; workingSince = nil
+        }
+        metadataChanged()
+    }
+    /// Someone else, not this Mac, is typing.
+    public var phoneControls: Bool { running && !lease.owner.isEmpty && lease.owner != "local" }
+    public func preview(rows: Int) -> [[PreviewRun]] { screen?.preview(rows: rows) ?? [] }
+    public func markSeen() { if activity == .ready { activity = .idle; metadataChanged() } }
+    func refreshJob() {
+        let now = running && !closing ? process.foregroundName : nil
+        if now != job { job = now; metadataChanged() }
     }
     // Codex appends " | <directory>" to its title; the context already says where the shell is.
     private var shownTitle: String? {
-        guard let title = reportedTitle, let separator = title.range(of: " | ", options: .backwards) else { return reportedTitle }
+        guard let title = reportedTitle else { return nil }
+        // Shells title an idle terminal "user@host:folder"; only the folder says anything.
+        if let place = title.range(of: #"^[^\s@:]+@[^\s:]+:\s*"#, options: .regularExpression), place.upperBound < title.endIndex {
+            return String(title[place.upperBound...])
+        }
+        guard let separator = title.range(of: " | ", options: .backwards) else { return title }
         let suffix = String(title[separator.upperBound...])
         let home = FileManager.default.homeDirectoryForCurrentUser.lastPathComponent
         guard suffix == context || suffix == home, separator.lowerBound > title.startIndex else { return title }
@@ -68,6 +114,8 @@ public final class HostSession: ObservableObject, Identifiable {
     public var info: SessionInfo {
         var value = SessionInfo(id: id, name: name, running: running, owner: lease.owner, epoch: lease.epoch)
         value.context = context; value.closing = closing
+        value.main = isMain; value.botID = botID; value.activity = activity; value.workingSince = workingSince
+        value.job = hasAgent ? nil : job
         return value
     }
     public func rename(_ label: String?) { userLabel = SessionMetadata.clean(label); onState?() }
@@ -98,9 +146,7 @@ public final class HostSession: ObservableObject, Identifiable {
             self.onEvent?(reply)
         }
         screen?.titleChanged = { [weak self] title in
-            guard let self else { return }
-            let clean = SessionMetadata.clean(title)
-            if clean != self.reportedTitle { self.reportedTitle = clean; self.metadataChanged() }
+            self?.titleReported(title)
         }
         screen?.directoryChanged = { [weak self] directory in
             guard let self, let directory, let url = URL(string: directory), url.isFileURL else { return }
@@ -120,6 +166,7 @@ public final class HostSession: ObservableObject, Identifiable {
         environment["TERM"] = "xterm-256color"; environment["COLORTERM"] = "truecolor"
         environment["TERM_PROGRAM"] = "AFK"
         environment.removeValue(forKey: "TERM_PROGRAM_VERSION")
+        environment.merge(self.environment) { $1 }
         let directory = directory ?? FileManager.default.homeDirectoryForCurrentUser
         if !process.start(shell: shell, environment: environment.map { "\($0.key)=\($0.value)" }, directory: directory.path) { exited(-1); return }
         lastDirectory = directory.path
@@ -137,7 +184,7 @@ public final class HostSession: ObservableObject, Identifiable {
     /// Cleared once the shell is back in front, so a terminal that left Claude reopens as a shell.
     private(set) var claudeSession: ClaudeSession?
     /// True while something other than the shell is in front and is not an idle Claude Code prompt.
-    var busy: Bool { process.foregroundJob.map { ClaudeSession.running(pid: $0) == nil || ClaudeSession.isBusy(pid: $0) } ?? false }
+    var busy: Bool { activity == .working || process.foregroundJob.map { !hasAgent && ClaudeSession.running(pid: $0) == nil || ClaudeSession.isBusy(pid: $0) } ?? false }
     func refreshClaudeSession(lookup: (pid_t) -> ClaudeSession? = ClaudeSession.running) -> Bool {
         guard running, !closing else { return false }
         let now = process.foregroundJob.flatMap(lookup)
@@ -163,7 +210,7 @@ public final class HostSession: ObservableObject, Identifiable {
     @discardableResult
     public func input(_ bytes: Data, client: String, epoch: UInt64, sequence: UInt64) -> Bool {
         guard running, !closing, !bytes.isEmpty, bytes.count <= 8192, lease.accept(client: client, epoch: epoch, sequence: sequence) else { return false }
-        lastRenewal = ProcessInfo.processInfo.systemUptime
+        lastRenewal = ProcessInfo.processInfo.systemUptime; lastInput = Date()
         guard process.send(bytes) else { return false }
         if inputEpoch != epoch { acknowledgedInputs.removeAll(); inputEpoch = epoch }
         acknowledgedInputs.append(sequence)
@@ -248,7 +295,7 @@ public final class HostSession: ObservableObject, Identifiable {
     private func exited(_ status: Int32) {
         flushOutput()
         feed.synchronizeHistory()
-        running = false; closing = false; lease.claim("")
+        running = false; closing = false; activity = .idle; workingSince = nil; job = nil; lease.claim("")
         var message = Message("exit", sessionID: id); message.message = "Sesión terminada (\(status))."; onEvent?(message); onState?()
     }
 }

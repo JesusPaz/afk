@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SessionGroup: Codable, Identifiable, Equatable {
+public struct SessionGroup: Codable, Identifiable, Hashable {
     public static let colors = ["blue", "purple", "teal", "orange", "pink", "gray"]
     public static let symbols = ["diamond", "square", "hexagon", "circle", "triangle", "folder", "terminal", "chevron.left.forwardslash.chevron.right", "server.rack", "cloud", "wrench.and.screwdriver", "star"]
     public var id: String
@@ -10,6 +10,16 @@ public struct SessionGroup: Codable, Identifiable, Equatable {
     public var emoji: String?
     public init(id: String = UUID().uuidString, name: String, symbol: String = "folder", color: String = "blue", emoji: String? = nil) {
         self.id = id; self.name = name; self.symbol = symbol; self.color = color; self.emoji = Self.cleanEmoji(emoji)
+    }
+    /// One of `colors`, or any "#RRGGBB".
+    public static func isColor(_ value: String) -> Bool { colors.contains(value) || rgb(value) != nil }
+    /// The shape of an SF Symbol name; an unknown one draws nothing.
+    public static func isSymbol(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 80 && value.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "." }
+    }
+    public static func rgb(_ value: String) -> UInt32? {
+        guard value.count == 7, value.hasPrefix("#"), value.dropFirst().allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(value.dropFirst(), radix: 16)
     }
     public static func cleanEmoji(_ value: String?) -> String? {
         guard let value, value.count == 1, value.unicodeScalars.count <= 32,

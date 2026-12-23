@@ -1,6 +1,9 @@
 import Foundation
 
-public struct SessionInfo: Codable, Identifiable, Equatable {
+/// What an agent in a session is doing. `ready` finished while nobody was looking.
+public enum SessionActivity: String, Codable { case idle, working, ready }
+
+public struct SessionInfo: Codable, Identifiable, Hashable {
     public var id: String
     public var name: String
     public var running: Bool
@@ -15,6 +18,14 @@ public struct SessionInfo: Codable, Identifiable, Equatable {
     public var canRemove: Bool?
     /// The Mac profile this session belongs to; absent from hosts that predate profiles.
     public var profile: String?
+    /// The group's main session, listed first.
+    public var main: Bool?
+    public var botID: String?
+    public var activity: SessionActivity?
+    /// When the current work began, by the Mac's clock.
+    public var workingSince: Date?
+    /// The command in front in a plain terminal.
+    public var job: String?
     public init(id: String, name: String, running: Bool, owner: String, epoch: UInt64) {
         self.id = id; self.name = name; self.running = running; self.owner = owner; self.epoch = epoch
     }
@@ -58,6 +69,13 @@ public struct Message: Codable {
     public var agents: [ScheduledAgent]?
     public var agent: ScheduledAgent?
     public var agentID: String?
+    /// Sent only to trusted devices, like agents.
+    public var bots: [Bot]?
+    public var bot: Bot?
+    public var botID: String?
+    /// The Mac's customization, without any command.
+    public var look: Look?
+    public var actionID: String?
     public init(_ type: String, sessionID: String? = nil) { self.type = type; self.sessionID = sessionID }
 }
 

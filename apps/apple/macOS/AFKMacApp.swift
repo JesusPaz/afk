@@ -70,9 +70,9 @@ struct AFKMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var keepAwake = KeepAwake(folder: HostController.defaultAgentFolder)
     @AppStorage("keepAwakeMenuBar") private var keepAwakeMenuBar = true
-    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile, agentFolder: HostController.defaultAgentFolder)
+    @StateObject private var host = HostController(historyDirectory: TerminalHistory.defaultDirectory, restoreFile: HostController.defaultRestoreFile, agentFolder: HostController.defaultAgentFolder, customizeFolder: Customizer.defaultFolder)
     var body: some Scene {
-        WindowGroup("AFK") { MacWorkspace(host: host).onAppear { delegate.host = host } }
+        WindowGroup("AFK") { CustomizedWorkspace(host: host).onAppear { delegate.host = host } }
             .defaultSize(width: 1040, height: 720)
             .commands { SessionWorkspaceCommands() }
         Settings {
@@ -339,6 +339,7 @@ private struct WorkspaceNavigation {
 // Everything the mouse can do in the workspace also has a menu item and a shortcut.
 private enum WorkspaceCommand {
     case rename, move, hide, newGroup, newProfile, editGroup, permissions, history, devices, connection, shortcuts
+    case newTerminal, newBot, main, overview, panel, customize
 }
 private struct WorkspaceNavigationKey: FocusedValueKey {
     typealias Value = WorkspaceNavigation
@@ -355,6 +356,10 @@ private struct SessionWorkspaceCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button(L10n.text("Nueva sesión")) { workspace?.createSession() }.keyboardShortcut("n")
                 .disabled(workspace == nil)
+            Button(L10n.text("Nueva terminal")) { workspace?.perform(.newTerminal) }.keyboardShortcut("t")
+                .disabled(workspace == nil)
+            Button(L10n.text("Nuevo bot…")) { workspace?.perform(.newBot) }.keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(workspace == nil)
         }
         // ⌘W closes the terminal, like a tab in Terminal; the window moves to ⇧⌘W.
         CommandGroup(replacing: .saveItem) {
@@ -370,6 +375,7 @@ private struct SessionWorkspaceCommands: Commands {
                 Button(L10n.text("Mover a…")) { workspace?.perform(.move) }.keyboardShortcut("m", modifiers: [.command, .shift])
                 Button(workspace?.sessionHidden == true ? L10n.text("Mostrar en la barra lateral") : L10n.text("Ocultar en este Mac")) { workspace?.perform(.hide) }.keyboardShortcut("h", modifiers: [.command, .shift])
                 Button(L10n.text("Permisos de la sesión…")) { workspace?.perform(.permissions) }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button(L10n.text("Hacer sesión principal")) { workspace?.perform(.main) }.disabled(workspace?.hasGroup != true)
             }.disabled(workspace?.hasSession != true)
             Divider()
             Button(L10n.text("Nuevo grupo…")) { workspace?.perform(.newGroup) }.keyboardShortcut("n", modifiers: [.command, .shift])
@@ -385,12 +391,21 @@ private struct SessionWorkspaceCommands: Commands {
                 Button(L10n.text("Conexión")) { workspace?.perform(.connection) }.keyboardShortcut("c", modifiers: [.command, .shift])
             }.disabled(workspace == nil)
         }
+        CommandGroup(after: .appSettings) {
+            Button(L10n.text("Personalizar AFK…")) { workspace?.perform(.customize) }.keyboardShortcut(",", modifiers: [.command, .shift])
+                .disabled(workspace == nil)
+        }
+        CommandGroup(after: .sidebar) {
+            Button(L10n.text("Mostrar u ocultar panel")) { workspace?.perform(.panel) }.keyboardShortcut("p", modifiers: [.command, .option])
+                .disabled(workspace == nil)
+        }
         CommandGroup(replacing: .help) {
             Button(L10n.text("Atajos de teclado")) { workspace?.perform(.shortcuts) }.keyboardShortcut("/")
                 .disabled(workspace == nil)
         }
         CommandMenu(L10n.text("Ir")) {
             Button(L10n.text("Ir a terminal…")) { workspace?.quickOpen() }.keyboardShortcut("k")
+            Button(L10n.text("Vista general")) { workspace?.perform(.overview) }.keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()
             Button(L10n.text("Terminal anterior")) { workspace?.step(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button(L10n.text("Terminal siguiente")) { workspace?.step(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
@@ -425,11 +440,30 @@ private enum WorkspaceSheet: String, Identifiable {
 
 // A stop in the sidebar: a terminal, or an empty group to land on before ⌘N.
 @MainActor enum WorkspaceItem {
-    case session(HostSession), group(String)
+    case session(HostSession), group(String), bot(String)
+    static let overview = "overview"
     var tag: String {
         switch self {
-        case .session(let session): session.id
+        // A bot keeps its place in the sidebar while its terminals come and go.
+        case .session(let session): session.running ? session.botID.map { Self.bot($0).tag } ?? session.id : session.id
         case .group(let id): "group:" + id
+        case .bot(let id): "bot:" + id
+        }
+    }
+}
+
+/// Draws the workspace with the person's own look, and again when a translation changes.
+private struct CustomizedWorkspace: View {
+    @ObservedObject var host: HostController
+    var body: some View {
+        if let customizer = host.customizer { Customized(host: host, customizer: customizer) } else { MacWorkspace(host: host) }
+    }
+    private struct Customized: View {
+        let host: HostController
+        @ObservedObject var customizer: Customizer
+        var body: some View {
+            MacWorkspace(host: host).id(customizer.languageRevision)
+                .environment(\.look, customizer.look).tint(customizer.look.accent.flatMap(Color.init(hex:)))
         }
     }
 }
@@ -468,15 +502,39 @@ struct MacWorkspace: View {
     // Direction of the last ⌘⌥↑/↓, so closing a terminal lands on the next one that way.
     @State private var movingDown = true
 
-    // Sidebar order: ungrouped sessions first, then groups.
-    private var navigationOrder: [HostSession] {
-        visible(groupID: nil) + profileGroups.flatMap { visible(groupID: $0.id) }
-    }
-    // ⌘⌥↑ / ⌘⌥↓ stops: like navigationOrder, plus every group that has no terminals.
+    @State private var choosingBot = false
+    @State private var editingBot: Bot?
+    @State private var restartingBot: Bot?
+    @State private var deletingBot: Bot?
+    @State private var customizing = false
+    @AppStorage("openPanel") private var openPanel = ""
+    @AppStorage("collapsedSections") private var collapsedSectionNames = ""
+    @Environment(\.look) private var look
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var profileBots: [Bot] { host.bots.filter { $0.profile == profile.rawValue } }
+    private var selectedBot: Bot? { profileBots.first { WorkspaceItem.bot($0.id).tag == selected } }
+    private func isSelected(_ session: HostSession) -> Bool { WorkspaceItem.session(session).tag == selected }
+    // Sidebar order, for ⌘⌥↑ / ⌘⌥↓: terminals and bots, plus every group that has no terminals.
     private var navigationStops: [WorkspaceItem] {
-        visible(groupID: nil).map(WorkspaceItem.session) + profileGroups.flatMap { group in
-            let sessions = visible(groupID: group.id)
-            return sessions.isEmpty ? [.group(group.id)] : sessions.map(WorkspaceItem.session)
+        look.sections.flatMap { section -> [WorkspaceItem] in
+            switch section {
+            case .bots: return profileBots.map { .bot($0.id) }
+            case .terminals: return visible(groupID: nil).map(WorkspaceItem.session)
+            case .groups: return shownGroups.flatMap { group in
+                let sessions = visible(groupID: group.id)
+                return sessions.isEmpty ? [.group(group.id)] : sessions.map(WorkspaceItem.session)
+            }
+            }
+        }
+    }
+    private var navigationOrder: [HostSession] {
+        navigationStops.compactMap { item in
+            switch item {
+            case .session(let session): return session
+            case .bot(let id): return host.botSession(id)
+            case .group: return nil
+            }
         }
     }
     private var selectedGroupID: String? {
@@ -488,13 +546,15 @@ struct MacWorkspace: View {
         switch item {
         case .session(let session): open(session)
         case .group(let id): expand(id); selected = item.tag
+        case .bot: selected = item.tag
         }
     }
     private func open(_ session: HostSession) {
         expand(session.groupID)
         // Switching profile clears the selection, so select once that has happened.
-        if session.profile != profile { pendingSelection = session.id; profile = session.profile }
-        else { selected = session.id }
+        let tag = WorkspaceItem.session(session).tag
+        if session.profile != profile { pendingSelection = tag; profile = session.profile }
+        else { selected = tag }
     }
     private func expand(_ groupID: String?) {
         guard let groupID, collapsedGroups.contains(groupID) else { return }
@@ -510,7 +570,7 @@ struct MacWorkspace: View {
     private var navigation: WorkspaceNavigation {
         WorkspaceNavigation(
             createSession: { createSession(groupID: selectedGroupID) },
-            closeSession: profileSessions.first { $0.id == selected }.map { session in { requestClose(session) } },
+            closeSession: selectedSession.map { session in { requestClose(session) } },
             step: step,
             jump: { index in if navigationOrder.indices.contains(index) { open(navigationOrder[index]) } },
             profiles: host.profiles.map(profileName),
@@ -525,14 +585,23 @@ struct MacWorkspace: View {
             sessionHidden: selectedSession?.isHidden == true,
             perform: perform)
     }
-    private var selectedSession: HostSession? { profileSessions.first { $0.id == selected } }
+    private var selectedSession: HostSession? { profileSessions.first(where: isSelected) }
     private func perform(_ command: WorkspaceCommand) {
         let session = selectedSession
         switch command {
-        case .rename: renaming = session
-        case .move: moving = session
+        case .newTerminal: createSession()
+        case .newBot: choosingBot = true
+        case .main: if let session { host.setMain(id: session.id, main: !session.isMain) }
+        case .overview: selected = WorkspaceItem.overview
+        case .panel:
+            let panels = host.customizer?.panels ?? []
+            if panels.isEmpty { customizing = true } else { openPanel = panels.contains { $0.id == openPanel } ? "" : panels[0].id }
+        case .customize: customizing = true
+        // A bot's name and place belong to the bot.
+        case .rename: if let bot = selectedBot { editingBot = bot } else { renaming = session }
+        case .move: if session?.botID == nil { moving = session }
         case .hide:
-            guard let session else { break }
+            guard let session, session.botID == nil else { break }
             if session.isHidden { host.setHidden(id: session.id, hidden: false) } else { hide(session) }
         case .permissions: if let session { permissionSession = session; sheet = .permissions }
         case .newGroup: editingGroup = nil; showingGroupEditor = true
@@ -553,8 +622,12 @@ struct MacWorkspace: View {
     private func group(for session: HostSession) -> SessionGroup? {
         host.groups.first { $0.id == session.groupID }
     }
+    private func openBot(_ bot: Bot) { selected = WorkspaceItem.bot(bot.id).tag; host.openBot(id: bot.id) }
+    private func customize(_ wish: String) {
+        if let session = host.customize(wish: wish, profile: profile) { selected = session.id }
+    }
     private func selectNeighbor(of session: HostSession) {
-        guard selected == session.id else { return }
+        guard isSelected(session), session.botID == nil else { return }
         selected = SessionNeighbor.pick(after: session.id, in: navigationOrder.map(\.id), forward: movingDown)
         if selected == nil { emptyTitle = session.name }
     }
@@ -570,6 +643,35 @@ struct MacWorkspace: View {
         else { host.removeEnded(id: session.id) }
     }
     private func profileName(_ profile: WorkspaceProfile) -> String { host.profileName(profile) }
+    private func readyCount(_ profile: WorkspaceProfile) -> Int {
+        host.sessions.filter { $0.profile == profile && $0.running && $0.activity == .ready && !host.removalRequested.contains($0.id) }.count
+    }
+    /// Profiles switch the whole workspace, so they sit above everything else in the sidebar.
+    @ViewBuilder private var profileSwitcher: some View {
+        if host.profiles.count <= 3 {
+            HStack(spacing: 2) {
+                ForEach(host.profiles, id: \.self) { item in
+                    Button { profile = item } label: {
+                        HStack(spacing: 5) {
+                            Text(profileName(item)).lineLimit(1)
+                            if item != profile, readyCount(item) > 0 { ReadyBadge(count: readyCount(item)) }
+                        }
+                        .font(.callout.weight(item == profile ? .semibold : .regular)).foregroundStyle(item == profile ? .primary : .secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, 5)
+                        .background(item == profile ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(item == profile ? .isSelected : [])
+                }
+            }.padding(2).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityElement(children: .contain).accessibilityIdentifier("workspace-profile")
+        } else {
+            HStack {
+                profilePicker.pickerStyle(.menu).labelsHidden()
+                let others = host.profiles.filter { $0 != profile }.reduce(0) { $0 + readyCount($1) }
+                if others > 0 { ReadyBadge(count: others) }
+            }
+        }
+    }
     private var profilePicker: some View {
         Picker(L10n.text("Perfil"), selection: $profile) {
             ForEach(host.profiles, id: \.self) { profile in
@@ -587,51 +689,31 @@ struct MacWorkspace: View {
         host.sessions.filter { $0.profile == profile && !host.removalRequested.contains($0.id) }
     }
     private var profileGroups: [SessionGroup] { host.groups.filter { host.profile(forGroup: $0.id) == profile } }
+    private var shownGroups: [SessionGroup] {
+        look.sidebar.emptyGroups == false ? profileGroups.filter { !visible(groupID: $0.id).isEmpty } : profileGroups
+    }
     private var hidden: [HostSession] { profileSessions.filter(\.isHidden) }
     private var ended: [HostSession] { profileSessions.filter { !$0.running && !$0.isHidden } }
     private func visible(groupID: String?) -> [HostSession] {
-        profileSessions.filter { $0.running && !$0.isHidden && $0.groupID == groupID }
+        let found = profileSessions.filter { $0.running && !$0.isHidden && $0.botID == nil && $0.groupID == groupID }
+        return found.filter(\.isMain) + found.filter { !$0.isMain }
     }
     var body: some View {
         NavigationSplitView {
             List(selection: $selected) {
-                // Like Reminders: loose items sit at the top without a header.
-                ForEach(visible(groupID: nil)) { session in sessionRow(session) }
-                ForEach(profileGroups) { group in
-                    // Not a DisclosureGroup: its outline leaves the "Sin terminales" row painted
-                    // under the first session when one replaces the other.
-                    Section(isExpanded: Binding(
-                        get: { !collapsedGroups.contains(group.id) },
-                        set: { expanded in
-                            var ids = collapsedGroups
-                            if expanded { ids.remove(group.id) } else { ids.insert(group.id) }
-                            collapsedGroupIDs = ids.sorted().joined(separator: ",")
-                        }
-                    )) {
-                        ForEach(visible(groupID: group.id)) { session in sessionRow(session) }
-                        if visible(groupID: group.id).isEmpty {
-                            HStack {
-                                Text(L10n.text("Sin terminales")).foregroundStyle(.secondary)
-                                Spacer()
-                                Button(L10n.text("Nueva sesión")) { createSession(groupID: group.id) }.buttonStyle(.borderless)
-                            }.tag(WorkspaceItem.group(group.id).tag)
-                        }
-                    } header: {
-                        HStack(spacing: 7) {
-                            SessionGroupMark(group: group)
-                            Text(group.name).lineLimit(1)
-                            Spacer(minLength: 2)
-                            if collapsedGroups.contains(group.id) {
-                                Text(visible(groupID: group.id).count.formatted()).foregroundStyle(.secondary).font(.caption.monospacedDigit())
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 3).padding(.horizontal, 4)
-                        .background(dropHighlight(targetedGroup == group.id))
-                        .dropDestination(for: SessionDrag.self) { items, _ in
-                            drop(items, into: group.id)
-                        } isTargeted: { targetedGroup = $0 ? group.id : nil }
-                        .contextMenu { groupActions(group) }
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.grid.2x2").foregroundStyle(.secondary).frame(width: 20)
+                        Text(look.name("overview", "Vista general"))
+                        Spacer(minLength: 4)
+                        if readyCount(profile) > 0 { ReadyBadge(count: readyCount(profile)) }
+                    }.padding(.vertical, look.rowPadding).tag(WorkspaceItem.overview)
+                }
+                ForEach(look.sections, id: \.self) { section in
+                    switch section {
+                    case .bots: botSection
+                    case .terminals: terminalSection
+                    case .groups: ForEach(shownGroups) { group in groupSection(group) }
                     }
                 }
                 // Its own section, or these would read as part of the last group.
@@ -656,21 +738,15 @@ struct MacWorkspace: View {
                     }
                 }
             }
-            .listStyle(.sidebar)
+            .listStyle(.sidebar).environment(\.defaultMinListRowHeight, look.rowHeight)
+            .scrollContentBackground(.hidden)
+            .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
+            .safeAreaInset(edge: .top) { profileSwitcher.padding(.horizontal, 12).padding(.bottom, 6) }
             // Dropping on empty sidebar space takes a session out of its group.
             .dropDestination(for: SessionDrag.self) { items, _ in
                 drop(items, into: nil)
             } isTargeted: { targetedGroup = $0 ? "ungrouped" : nil }
             .overlay { dropHighlight(targetedGroup == "ungrouped").padding(4).allowsHitTesting(false) }
-            .toolbar {
-                // Like Calendar's sidebar buttons: secondary places stay one click away.
-                ToolbarItemGroup {
-                    Button { showingHistory = true } label: { Label(L10n.text("Historial guardado"), systemImage: "clock") }
-                        .help(L10n.text("Historial guardado"))
-                    Button { sheet = .devices } label: { Label(L10n.text("Dispositivos"), systemImage: "iphone") }
-                        .help(L10n.text("Dispositivos"))
-                }
-            }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let lastHidden {
@@ -693,23 +769,32 @@ struct MacWorkspace: View {
                             }
                         }
                     }
-                    // The status opens its own settings, so the toolbar keeps two buttons and never overflows.
-                    Button { sheet = .server } label: { RemoteAccessStatus(host: host, relay: host.relay) }
-                        .help(L10n.text("Conexión")).padding(.top, 4)
-                }.buttonStyle(.plain).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 12) {
+                        Button { sheet = .server } label: { RemoteAccessStatus(host: host, relay: host.relay) }.help(L10n.text("Conexión"))
+                        Spacer(minLength: 0)
+                        Group {
+                            Button { showingHistory = true } label: { Label(L10n.text("Historial guardado"), systemImage: "clock") }.help(L10n.text("Historial guardado"))
+                            Button { sheet = .devices } label: { Label(L10n.text("Dispositivos"), systemImage: "iphone") }.help(L10n.text("Dispositivos"))
+                            Button { customizing = true } label: { Label(L10n.text("Personalizar AFK…"), systemImage: "paintbrush") }.help(L10n.text("Personalizar AFK…"))
+                        }.labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    }
+                }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+            .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
         } detail: {
             ZStack {
                 // Keep every live renderer attached, including hidden sessions.
                 ForEach(host.sessions) { session in
-                    LocalTerminalPane(session: session, active: session.profile == profile && session.id == selected && !session.isHidden && !session.closing && sheet == nil && !showingHistory && renaming == nil && !showingGroupEditor && !showingProfileEditor && !showingSwitcher && closingSession == nil && moving == nil && !showingShortcuts,
-                                      actions: { AnyView(sessionActions(session)) })
-                        .opacity(session.profile == profile && session.id == selected ? 1 : 0)
-                        .allowsHitTesting(session.profile == profile && session.id == selected)
-                        .accessibilityHidden(session.profile != profile || session.id != selected)
+                    LocalTerminalPane(session: session, active: isSelected(session) && session.profile == profile && !session.isHidden && !session.closing && !presenting)
+                        .opacity(session.profile == profile && isSelected(session) ? 1 : 0)
+                        .allowsHitTesting(session.profile == profile && isSelected(session))
+                        .accessibilityHidden(session.profile != profile || !isSelected(session))
                 }
-                if !profileSessions.contains(where: { $0.id == selected }) {
+                if selected == WorkspaceItem.overview {
+                    OverviewView(host: host, sessions: navigationOrder, open: open)
+                } else if let bot = selectedBot, selectedSession == nil {
+                    BotPage(bot: bot, open: { openBot(bot) }, run: { host.runBot(id: bot.id) }, edit: { editingBot = bot })
+                } else if selectedSession == nil {
                     ContentUnavailableView {
                         Label(L10n.text("Elige una terminal"), systemImage: "terminal")
                     } description: {
@@ -721,18 +806,48 @@ struct MacWorkspace: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .navigationTitle(selectedSession?.name ?? selectedBot?.name ?? (selected == WorkspaceItem.overview ? look.name("overview", "Vista general") : "AFK"))
+            .navigationSubtitle(selectedSession.map { [group(for: $0)?.name, $0.context == $0.name ? nil : $0.context].compactMap { $0 }.joined(separator: " · ") } ?? "")
+            .inspector(isPresented: Binding(get: { currentPanel != nil }, set: { if !$0 { openPanel = "" } })) {
+                if let panel = currentPanel {
+                    PanelView(html: panel.html, state: PanelState(host: host, look: look, profile: profile, selected: selectedSession?.id), perform: performFromPanel)
+                        .id(panel.id).inspectorColumnWidth(min: 240, ideal: 320, max: 560)
+                }
+            }
         }
         .focusedSceneValue(\.workspace, navigation)
-        .navigationTitle(host.sessions.first(where: { $0.id == selected })?.windowTitle ?? "AFK")
         .toolbar {
-            // Profiles switch the whole workspace, like Calendar's Day/Week/Month control.
-            ToolbarItem(placement: .principal) {
-                if host.profiles.count <= 4 { profilePicker.pickerStyle(.segmented).labelsHidden().fixedSize() }
-                else { profilePicker.pickerStyle(.menu).fixedSize() }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let session = selectedSession {
+                    ControlPill(session: session, enabled: !presenting)
+                }
+                if !look.actions.isEmpty {
+                    Menu {
+                        ForEach(look.actions) { action in
+                            Button(action.title, systemImage: action.symbol) { run(action.id) }
+                        }
+                    } label: { Label(L10n.text("Acciones"), systemImage: "bolt") }.help(L10n.text("Acciones"))
+                }
+                if let panels = host.customizer?.panels, !panels.isEmpty {
+                    Menu {
+                        ForEach(panels) { panel in
+                            Toggle(panel.title, isOn: Binding(get: { currentPanel?.id == panel.id }, set: { openPanel = $0 ? panel.id : "" }))
+                        }
+                    } label: { Label(L10n.text("Paneles"), systemImage: "sidebar.right") }.help(L10n.text("Paneles"))
+                }
+                if let session = selectedSession {
+                    Menu { sessionActions(session) } label: { Label(L10n.text("Sesión"), systemImage: "ellipsis") }.help(L10n.text("Sesión"))
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button(L10n.text("Nueva sesión")) { navigation.createSession() }
+                    Button(L10n.text("Nueva sesión"), systemImage: "plus.rectangle") { navigation.createSession() }
+                    Button(L10n.text("Nueva terminal"), systemImage: "terminal") { createSession() }
+                    Button(L10n.text("Nuevo bot…"), systemImage: "sparkles") { choosingBot = true }
+                    Divider()
                     Button(L10n.text("Nuevo grupo…")) { editingGroup = nil; showingGroupEditor = true }
                     Button(L10n.text("Nuevo perfil…")) { newProfileName = ""; showingProfileEditor = true }
                         .disabled(host.profiles.count >= 64)
@@ -762,12 +877,16 @@ struct MacWorkspace: View {
                 switch destination {
                 case .group(let id): host.moveSession(id: session.id, groupID: id)
                 case .profile(let target):
-                    if selected == session.id { selected = nil }
+                    if isSelected(session) { selected = nil }
                     host.moveSession(id: session.id, profile: target)
                 }
             }
         }
         .sheet(isPresented: $showingShortcuts) { KeyboardShortcutsSheet() }
+        .modifier(BotSheets(host: host, profile: profile, choosing: $choosingBot, editing: $editingBot, restarting: $restartingBot, deleting: $deletingBot,
+                            saved: { selected = WorkspaceItem.bot($0).tag }, draft: { customize("a new AFK bot in the \(host.profileName(profile)) profile. " + $0) }))
+        .sheet(isPresented: $customizing) { if let customizer = host.customizer { CustomizeSheet(customizer: customizer, ask: customize) } }
+        .onChange(of: viewed, initial: true) { _, next in host.viewing = next }
         .sheet(item: $renaming) { session in
             SessionNameEditor(session: session) { host.renameSession(id: session.id, label: $0) }
         }
@@ -798,7 +917,7 @@ struct MacWorkspace: View {
             if !host.profiles.contains(profile) { profile = .personal }
             if host.sessions.isEmpty { host.restoreSessions() }
             if host.sessions.isEmpty { createSession() }
-            else if selected == nil { selected = profileSessions.first(where: { !$0.isHidden && $0.running })?.id }
+            else if selected == nil { selected = navigationOrder.first.map { WorkspaceItem.session($0).tag } }
         }
         .task { await host.restoreConnection(server: server) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -809,21 +928,126 @@ struct MacWorkspace: View {
         }
         .onChange(of: host.sessions.map(\.id)) { _, next in
             // An empty group stays selected while it has no terminals of its own.
-            if let selected, !next.contains(selected), selectedGroupID == nil || !visible(groupID: selectedGroupID).isEmpty { self.selected = nil }
+            if let selected, selected != WorkspaceItem.overview, selectedBot == nil, !next.contains(selected), selectedGroupID == nil || !visible(groupID: selectedGroupID).isEmpty { self.selected = nil }
         }
         .onChange(of: selected) { _, next in
             if let next { lastSelection[profile] = next }
         }
         .onChange(of: profile) { _, _ in
             // Come back to the terminal last used in this profile, or its first one.
-            let remembered = lastSelection[profile].flatMap { id in navigationOrder.first { $0.id == id } }
-            selected = pendingSelection ?? (remembered ?? navigationOrder.first)?.id
+            let remembered = lastSelection[profile].flatMap { tag in tag == WorkspaceItem.overview || navigationStops.contains { $0.tag == tag } ? tag : nil }
+            selected = pendingSelection ?? remembered ?? navigationOrder.first.map { WorkspaceItem.session($0).tag }
             pendingSelection = nil; emptyTitle = nil; lastHidden = nil; removedGroup = nil
         }
     }
 
+    /// The group whose color the window takes.
+    private var currentGroup: SessionGroup? {
+        selectedBot?.mark ?? host.groups.first { $0.id == selectedGroupID }
+    }
+    /// Anything in front of the terminal takes the keyboard from it.
+    private var presenting: Bool {
+        sheet != nil || showingHistory || renaming != nil || showingGroupEditor || showingProfileEditor || showingSwitcher || closingSession != nil
+            || moving != nil || showingShortcuts || choosingBot || editingBot != nil || customizing
+    }
+    private var viewed: String? { controlActiveState == .inactive ? nil : selectedSession?.id }
+    private var currentPanel: Customizer.Panel? { host.customizer?.panels.first { $0.id == openPanel } }
+    private func run(_ action: String) {
+        if let session = host.runAction(id: action, in: selectedSession, profile: profile, groupID: selectedGroupID) { selected = WorkspaceItem.session(session).tag }
+    }
+    private func performFromPanel(_ type: String, _ id: String) {
+        switch type {
+        case "open": if let session = host.sessions.first(where: { $0.id == id && $0.running }) { open(session) }
+        case "openBot": if let bot = host.bots.first(where: { $0.id == id }), bot.profile == profile.rawValue { openBot(bot) }
+        case "runBot": host.runBot(id: id)
+        case "run": run(id)
+        default: break
+        }
+    }
+    private func expanded(_ section: Look.Section) -> Binding<Bool> {
+        let names = Set(collapsedSectionNames.split(separator: ",").map(String.init))
+        return Binding(get: { !names.contains(section.rawValue) }, set: {
+            collapsedSectionNames = ($0 ? names.subtracting([section.rawValue]) : names.union([section.rawValue])).sorted().joined(separator: ",")
+        })
+    }
+    private func addButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "plus").font(.caption.weight(.semibold)).frame(width: 18, height: 18).contentShape(Rectangle()) }
+            .buttonStyle(.plain).foregroundStyle(.secondary).help(L10n.text(title)).accessibilityLabel(L10n.text(title))
+    }
+    private var botSection: some View {
+        Section(isExpanded: expanded(.bots)) {
+            ForEach(profileBots) { bot in
+                BotRow(bot: bot, session: host.botSession(bot.id)).tag(WorkspaceItem.bot(bot.id).tag).contextMenu { botActions(bot) }
+            }
+        } header: {
+            HStack { Text(look.name("bots", "Bots")); Spacer(); addButton("Nuevo bot…") { choosingBot = true } }
+        }
+    }
+    private var terminalSection: some View {
+        Section(isExpanded: expanded(.terminals)) {
+            ForEach(visible(groupID: nil)) { session in sessionRow(session) }
+        } header: {
+            HStack { Text(look.name("terminals", "Terminales")); Spacer(); addButton("Nueva terminal") { createSession() } }
+        }
+    }
+    @ViewBuilder private func groupSection(_ group: SessionGroup) -> some View {
+        let sessions = visible(groupID: group.id)
+        if sessions.isEmpty {
+            // Nothing to unfold: one line, ready for its first terminal.
+            groupHeader(group, count: nil).tag(WorkspaceItem.group(group.id).tag)
+        } else {
+            // Not a DisclosureGroup: its outline leaves rows painted under each other when they change.
+            Section(isExpanded: Binding(
+                get: { !collapsedGroups.contains(group.id) },
+                set: { expanded in
+                    var ids = collapsedGroups
+                    if expanded { ids.remove(group.id) } else { ids.insert(group.id) }
+                    collapsedGroupIDs = ids.sorted().joined(separator: ",")
+                }
+            )) {
+                ForEach(sessions) { session in sessionRow(session) }
+            } header: { groupHeader(group, count: collapsedGroups.contains(group.id) ? sessions.count : nil) }
+        }
+    }
+    private func groupHeader(_ group: SessionGroup, count: Int?) -> some View {
+        HStack(spacing: 7) {
+            SessionGroupMark(group: group)
+            Text(group.name).lineLimit(1)
+            Spacer(minLength: 2)
+            if let count { Text(count.formatted()).foregroundStyle(.secondary).font(.caption.monospacedDigit()) }
+            addButton("Nueva sesión en este grupo") { createSession(groupID: group.id) }
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 2)
+        .background(dropHighlight(targetedGroup == group.id))
+        .dropDestination(for: SessionDrag.self) { items, _ in
+            drop(items, into: group.id)
+        } isTargeted: { targetedGroup = $0 ? group.id : nil }
+        .contextMenu { groupActions(group) }
+    }
+    @ViewBuilder private func botActions(_ bot: Bot) -> some View {
+        Button(L10n.text(host.botSession(bot.id) == nil ? "Abrir bot" : "Ir al bot")) { openBot(bot) }
+        Button(L10n.text("Ejecutar ahora")) { host.runBot(id: bot.id) }
+        if bot.isScheduled {
+            Button(L10n.text(bot.enabled ? "Pausar" : "Activar")) { var changed = bot; changed.enabled.toggle(); host.saveBot(changed) }
+        }
+        Divider()
+        Button(L10n.text("Editar bot…")) { editingBot = bot }
+        Button(L10n.text("Empezar de cero…")) { restartingBot = bot }
+        Menu(L10n.text("Mover a perfil")) {
+            ForEach(host.profiles.filter { $0.rawValue != bot.profile }, id: \.self) { destination in
+                Button(profileName(destination)) { var changed = bot; changed.profile = destination.rawValue; host.saveBot(changed) }
+            }
+        }
+        Button(L10n.text("Subir")) { host.moveBot(id: bot.id, offset: -1) }
+        Button(L10n.text("Bajar")) { host.moveBot(id: bot.id, offset: 1) }
+        Divider()
+        if let session = host.botSession(bot.id) { Button(L10n.text("Cerrar sesión…")) { requestClose(session) } }
+        Button(L10n.text("Eliminar bot…"), role: .destructive) { deletingBot = bot }
+    }
+
     private func sessionRow(_ session: HostSession) -> some View {
-        MacSessionRow(session: session, group: group(for: session),
+        MacSessionRow(session: session,
                       disambiguate: host.sessions.filter { $0.name == session.name && !host.removalRequested.contains($0.id) }.count > 1)
             .tag(session.id).contextMenu { sessionActions(session) }
             .draggable(SessionDrag(id: session.id)) { SessionDragPreview(session: session, group: group(for: session)) }
@@ -839,6 +1063,16 @@ struct MacWorkspace: View {
         }
     }
     @ViewBuilder private func sessionActions(_ session: HostSession) -> some View {
+        if let bot = host.bots.first(where: { $0.id == session.botID }), session.running {
+            botActions(bot)
+            Divider()
+            Button(L10n.text("Permisos de la sesión…")) { permissionSession = session; sheet = .permissions }
+        } else { ordinarySessionActions(session) }
+    }
+    @ViewBuilder private func ordinarySessionActions(_ session: HostSession) -> some View {
+        if session.groupID != nil && session.running {
+            Button(L10n.text(session.isMain ? "Dejar de ser principal" : "Hacer sesión principal")) { host.setMain(id: session.id, main: !session.isMain) }
+        }
         Button(L10n.text("Renombrar…")) { renaming = session }
         if session.userLabel != nil {
             Button(L10n.text("Usar título automático")) { host.renameSession(id: session.id, label: nil) }
@@ -854,7 +1088,7 @@ struct MacWorkspace: View {
         Menu(L10n.text("Mover a perfil")) {
             ForEach(host.profiles.filter { $0 != session.profile }, id: \.self) { destination in
                 Button(profileName(destination)) {
-                    if selected == session.id { selected = nil }
+                    if isSelected(session) { selected = nil }
                     host.moveSession(id: session.id, profile: destination)
                 }
             }
@@ -881,6 +1115,7 @@ struct MacWorkspace: View {
     }
     @ViewBuilder private func groupActions(_ group: SessionGroup) -> some View {
         Button(L10n.text("Nueva sesión en este grupo")) { createSession(groupID: group.id) }
+        Button(L10n.text("Nueva sesión principal")) { if let session = host.createMain(groupID: group.id) { expand(group.id); selected = session.id } }
         Button(L10n.text("Editar grupo…")) { editingGroup = group; showingGroupEditor = true }
         Menu(L10n.text("Mover a perfil")) {
             ForEach(host.profiles.filter { $0 != host.profile(forGroup: group.id) }, id: \.self) { destination in
@@ -1102,14 +1337,14 @@ private struct MoveSessionPicker: View {
 private struct KeyboardShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     private let sections: [(String, [(String, String)])] = [
-        ("Terminales", [("⌘N", "Nueva sesión"), ("⌘W", "Cerrar sesión…"), ("⌘K", "Ir a terminal…"),
+        ("Terminales", [("⌘N", "Nueva sesión"), ("⌘T", "Nueva terminal"), ("⇧⌘B", "Nuevo bot…"), ("⇧⌘O", "Vista general"), ("⌘W", "Cerrar sesión…"), ("⌘K", "Ir a terminal…"),
                         ("⌘⌥↑ ⌘⌥↓", "Terminal anterior / siguiente"), ("⌘1…9", "Ir a la terminal 1…9"),
                         ("⇧⌘L", "Escribir aquí / solo lectura")]),
         ("Sesión", [("⌘R", "Renombrar…"), ("⇧⌘M", "Mover a…"), ("⇧⌘H", "Ocultar / mostrar en este Mac"),
                     ("⇧⌘P", "Permisos de la sesión…")]),
         ("Grupos y perfiles", [("⇧⌘N", "Nuevo grupo…"), ("⇧⌘G", "Editar grupo…"), ("⌥⌘N", "Nuevo perfil…"),
                                ("⌘⌥← ⌘⌥→", "Perfil anterior / siguiente"), ("⌃⌘1…9", "Ir al perfil 1…9")]),
-        ("Ventanas", [("⌘Y", "Historial guardado"), ("⇧⌘D", "Dispositivos"), ("⇧⌘C", "Conexión"), ("⌘,", "Ajustes")]),
+        ("Ventanas", [("⌘Y", "Historial guardado"), ("⇧⌘D", "Dispositivos"), ("⇧⌘C", "Conexión"), ("⌥⌘P", "Mostrar u ocultar panel"), ("⇧⌘,", "Personalizar AFK…"), ("⌘,", "Ajustes")]),
         ("En ⌘K", [("↩", "Abrir"), ("⇧⌘⌫", "Cerrar sesión…"), ("esc", "Salir")]),
     ]
     var body: some View {
@@ -1133,23 +1368,107 @@ private struct KeyboardShortcutsSheet: View {
     }
 }
 
+/// One line that says only what changes: working, ready to look at, or being typed in elsewhere.
 private struct MacSessionRow: View {
     @ObservedObject var session: HostSession
-    let group: SessionGroup?
     let disambiguate: Bool
+    @Environment(\.look) private var look
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            SessionGroupMark(group: group).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(session.name).fontWeight(.medium).lineLimit(2)
-                HStack(spacing: 5) {
-                    Text(session.closing ? L10n.text("Cerrando…") : !session.running ? L10n.text("Terminada") : session.lease.owner == "local" ? L10n.text("Escribiendo en este Mac") : session.lease.owner.isEmpty ? L10n.text("Solo lectura") : L10n.text("Control desde iPhone"))
-                    if disambiguate { Text(String(session.id.prefix(4))).monospaced() }
-                }.font(.caption2).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 5)
+        HStack(spacing: 8) {
+            Image(systemName: session.isMain ? "crown.fill" : session.hasAgent ? "sparkle" : "terminal").font(.caption)
+                .foregroundStyle(session.isMain ? AnyShapeStyle(look.mainColor) : AnyShapeStyle(.tertiary)).frame(width: 20)
+            Text(session.name).lineLimit(1).truncationMode(session.hasAgent ? .tail : .head)
+                .font(session.hasAgent || session.userLabel != nil ? .body : .callout.monospaced())
+                .fontWeight(session.isMain ? .semibold : .regular)
+                .foregroundStyle(session.isMain ? AnyShapeStyle(look.mainColor) : AnyShapeStyle(.primary))
+            if disambiguate && session.activity == .idle { Text(String(session.id.prefix(4))).font(.caption2.monospaced()).foregroundStyle(.tertiary) }
+            Spacer(minLength: 4)
+            SessionTrailing(session: session)
+        }
+        .padding(.vertical, look.rowPadding)
         .help([session.name, session.context, session.userLabel == nil ? nil : session.reportedTitle].compactMap { $0 }.joined(separator: " · "))
         .accessibilityElement(children: .combine)
+        .accessibilityLabel([session.isMain ? look.name("main", "Principal") : nil, session.name].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+struct SessionTrailing: View {
+    @ObservedObject var session: HostSession
+    @Environment(\.look) private var look
+    var body: some View {
+        if session.closing { Text(L10n.text("Cerrando…")).font(.caption).foregroundStyle(.secondary) }
+        else if !session.running { Text(L10n.text("Terminada")).font(.caption).foregroundStyle(.secondary) }
+        else if session.phoneControls { Label("iPhone", systemImage: "iphone").font(.caption.weight(.medium)).foregroundStyle(look.phoneColor).labelStyle(.titleAndIcon).fixedSize() }
+        else if session.activity != .idle { ActivityStatus(activity: session.activity, since: session.workingSince) }
+        else if session.lease.owner.isEmpty { Image(systemName: "eye").font(.caption).foregroundStyle(.secondary).help(L10n.text("Solo lectura")).accessibilityLabel(L10n.text("Solo lectura")) }
+        else if !session.hasAgent, let job = session.job { Text(verbatim: job).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1) }
+    }
+}
+
+private struct ReadyBadge: View {
+    let count: Int
+    @Environment(\.look) private var look
+    var body: some View {
+        Text(count.formatted()).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(look.readyColor)
+            .padding(.horizontal, 6).padding(.vertical, 1).background(look.readyColor.opacity(0.18), in: Capsule())
+            .accessibilityLabel(L10n.format("%d por revisar", count))
+    }
+}
+
+/// Who types in this terminal, and the way to change it. Local and phone input share one lease.
+private struct ControlPill: View {
+    @ObservedObject var session: HostSession
+    let enabled: Bool
+    @Environment(\.look) private var look
+    private var local: Bool { session.lease.owner == "local" }
+    var body: some View {
+        if session.closing || !session.running || session.isHidden {
+            Text(L10n.text(session.closing ? "Cerrando…" : !session.running ? "Sesión terminada" : "Sesión oculta · vista previa"))
+                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 8)
+        } else {
+            Button { if local { session.release("local") } else { session.claim("local") } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: local ? "keyboard" : session.phoneControls ? "iphone" : "eye")
+                    Text(L10n.text(local ? "Escribes aquí" : session.phoneControls ? "El iPhone está escribiendo · Recuperar" : "Solo lectura · Escribir"))
+                }
+                .font(.callout.weight(.medium)).padding(.horizontal, 6)
+                .foregroundStyle(local ? AnyShapeStyle(.secondary) : AnyShapeStyle(session.phoneControls ? look.phoneColor : look.accentColor))
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .help(L10n.text(local ? "Pasar a solo lectura" : "Escribir aquí") + " (⇧⌘L)")
+            .disabled(!enabled)
+        }
+    }
+}
+
+private struct BotSheets: ViewModifier {
+    @ObservedObject var host: HostController
+    let profile: WorkspaceProfile
+    @Binding var choosing: Bool
+    @Binding var editing: Bot?
+    @Binding var restarting: Bot?
+    @Binding var deleting: Bot?
+    let saved: (String) -> Void
+    let draft: (String) -> Void
+    @State private var chosen: Bot?
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $choosing, onDismiss: {
+                // A second sheet can only appear once the gallery is gone.
+                if let bot = chosen { chosen = nil; editing = bot.instantiated(profile: profile.rawValue) }
+            }) { BotGallery(templates: (host.customizer?.templates ?? []) + Bot.templates, choose: { chosen = $0 }, draft: draft) }
+            .sheet(item: $editing) { bot in
+                BotEditor(bot: bot, isNew: !host.bots.contains { $0.id == bot.id }) { edited in
+                    guard host.saveBot(edited) else { return false }
+                    saved(edited.id); return true
+                }
+            }
+            .confirmationDialog(L10n.format("¿Empezar de cero con «%@»?", restarting?.name ?? ""), isPresented: Binding(get: { restarting != nil }, set: { if !$0 { restarting = nil } })) {
+                Button(L10n.text("Empezar de cero"), role: .destructive) { if let restarting { host.restartBot(id: restarting.id) } }
+            } message: { Text(L10n.text("Abre una conversación nueva. La anterior queda guardada en Claude Code; el bot conserva su nombre, instrucciones y horario.")) }
+            .confirmationDialog(L10n.format("¿Eliminar el bot «%@»?", deleting?.name ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+                Button(L10n.text("Eliminar"), role: .destructive) { if let deleting { host.deleteBot(id: deleting.id) } }
+            } message: { Text(L10n.text("Se cierra su terminal y se borra su horario. Su conversación queda guardada en Claude Code.")) }
     }
 }
 
@@ -1470,45 +1789,18 @@ private struct AccessToggle: View {
 struct LocalTerminalPane: View {
     @ObservedObject var session: HostSession
     let active: Bool
-    let actions: () -> AnyView
-    private var localControl: Bool { session.lease.owner == "local" }
+    @Environment(\.look) private var look
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: look.terminal.cornerRadius ?? 12) }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: !session.running ? "stop.circle" : localControl ? "keyboard" : "eye")
-                    .foregroundStyle(localControl ? AFKStyle.accent : .secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(session.closing ? L10n.text("Cerrando…") : session.isHidden ? L10n.text("Sesión oculta · vista previa") : !session.running ? L10n.text("Sesión terminada") : localControl ? L10n.text("Estás escribiendo en este Mac") : session.lease.owner.isEmpty ? L10n.text("Estás viendo la sesión") : L10n.text("El iPhone tiene el control"))
-                        .font(.callout.weight(.medium))
-                    if session.isHidden {
-                        Text(L10n.text("Muéstrala en la barra lateral para volver a escribir.")).font(.caption).foregroundStyle(.secondary)
-                    } else if session.running && !localControl {
-                        Text(L10n.text("Puedes seguir la salida o recuperar el teclado aquí.")).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 12)
-                if session.running {
-                    Button(localControl ? L10n.text("Pasar a solo lectura") : L10n.text("Escribir aquí")) {
-                        if localControl { session.release("local") } else { session.claim("local") }
-                    }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
-                    .help(L10n.text("Cambiar el control del teclado (⌘⇧L)"))
-                    .disabled(!active || session.closing)
-                }
-                Menu { actions() } label: { Label(L10n.text("Sesión"), systemImage: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
-            }.padding(.horizontal, 16).padding(.vertical, 12)
-            Divider()
             HistoryRecordingStatus(feed: session.feed)
-            if let error = session.inputError { InlineNotice(text: error) }
-            TerminalCanvas(feed: session.feed, editable: session.running && !session.closing && localControl, input: session.localInput, resize: session.localResize, active: active)
+            if let error = session.inputError { InlineNotice(text: error).padding(8) }
+            TerminalCanvas(feed: session.feed, editable: session.running && !session.closing && session.lease.owner == "local", input: session.localInput, resize: session.localResize, active: active)
                 .id(session.id)
-            HStack {
-                Label(session.running ? L10n.text("En ejecución en este Mac") : L10n.text("Proceso finalizado"), systemImage: "desktopcomputer")
-                Spacer()
-                Text(L10n.text("Tamaño del dispositivo que escribe")).help(L10n.text("Recupera el control para ajustar la terminal a esta ventana"))
-            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8)
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(session.phoneControls ? look.phoneColor : Color.primary.opacity(0.1), lineWidth: session.phoneControls ? 2 : 1).allowsHitTesting(false) }
         }
-
+        .padding(.horizontal, look.terminal.margin ?? 10).padding(.bottom, look.terminal.margin ?? 10)
     }
 }
 

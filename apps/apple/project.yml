@@ -38,6 +38,20 @@ targets:
         PRODUCT_NAME: AFK
         ENABLE_APP_SANDBOX: NO
         INFOPLIST_KEY_CFBundleDisplayName: AFK
+  AFKMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Shared, MacTests, macOS/PanelView.swift, Tests/TerminalLayoutTests.swift]
+    dependencies:
+      - package: AFK
+        product: AFKCore
+      - package: AFK
+        product: AFKHost
+      - package: SwiftTerm
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jesuspaz.afk.mac.tests
+        INFOPLIST_FILE: ''
   AFKiOS:
     type: application
     platform: iOS
@@ -71,6 +85,8 @@ schemes:
     build:
       targets:
         AFKMac: all
+    test:
+      targets: [AFKMacTests]
   AFKiOS:
     build:
       targets:

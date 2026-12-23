@@ -29,7 +29,13 @@ struct PhoneHome: View {
     @State private var collapsedGroupIDs: Set<String> = []
     @State private var choosingNewTerminal = false
     @State private var showAgents = false
-    private var activeSessions: [SessionInfo] { model.visibleSessions.filter(\.running) }
+    @State private var choosingBot = false
+    @State private var customizing = false
+    @State private var editingBot: Bot?
+    @State private var opened: SessionInfo?
+    /// A bot asked to open; its terminal arrives with the next list.
+    @State private var openingBot: String?
+    private var activeSessions: [SessionInfo] { model.visibleSessions.filter { $0.running && !model.isBot($0) } }
     private var groups: [SessionGroup] { model.groups }
     private var profileBinding: Binding<String> {
         Binding(get: { model.currentProfile?.id ?? "" }, set: { model.selectProfile($0) })
@@ -65,7 +71,12 @@ struct PhoneHome: View {
         .contextMenu {
             if hidden { Button(L10n.text("Mostrar"), systemImage: "eye") { model.showSession(session.id) } }
             else { Button(L10n.text("Ocultar en este dispositivo"), systemImage: "eye.slash") { model.hideSession(session.id) } }
-            if model.canMoveSessions && session.running { SessionMoveMenu(model: model, session: session) }
+            if model.canMoveSessions && session.running {
+                SessionMoveMenu(model: model, session: session)
+                if session.group != nil {
+                    Button(L10n.text(session.main == true ? "Dejar de ser principal" : "Hacer sesión principal"), systemImage: "crown") { model.toggleMain(session.id) }
+                }
+            }
             Button(model.closeActionTitle(session), role: .destructive) {
                 if session.running { closeTarget = session } else { model.closeSession(session.id) }
             }.disabled(!model.canCloseSession(session))
@@ -73,18 +84,166 @@ struct PhoneHome: View {
     }
     private func sessionLabel(_ session: SessionInfo, showGroup: Bool) -> some View {
         HStack(spacing: 12) {
-            SessionGroupMark(group: session.group)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title(session)).font(.body.weight(.medium)).lineLimit(2)
-                if let context = session.context, !context.isEmpty { Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if showGroup, let group = session.group { Text(group.name).font(.caption).foregroundStyle(.secondary) }
-                if model.sessions.filter({ $0.name == session.name && $0.context == session.context }).count > 1 {
-                    Text(String(session.id.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-                Text(L10n.text(session.closing == true ? "Cerrando…" : session.running ? "En ejecución · toca para abrir" : "Sesión terminada"))
-                    .font(.caption).foregroundStyle(.secondary)
+            let look = model.look
+            if session.main == true { Image(systemName: "crown.fill").foregroundStyle(look.mainColor).frame(width: 20) }
+            else { SessionGroupMark(group: session.group) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title(session)).font(.body.weight(session.main == true ? .semibold : .regular)).lineLimit(2)
+                    .foregroundStyle(session.main == true ? AnyShapeStyle(look.mainColor) : AnyShapeStyle(.primary))
+                let detail = [showGroup ? session.group?.name : nil, session.context == session.name ? nil : session.context, session.job,
+                              model.sessions.filter { $0.name == session.name && $0.context == session.context }.count > 1 ? String(session.id.prefix(4)) : nil]
+                    .compactMap { $0 }.filter { !$0.isEmpty }
+                if !detail.isEmpty { Text(detail.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
-        }.frame(minHeight: 48)
+            Spacer(minLength: 4)
+            if session.closing == true || !session.running {
+                Text(L10n.text(session.running ? "Cerrando…" : "Terminada")).font(.caption).foregroundStyle(.secondary)
+            } else { ActivityStatus(activity: session.activity ?? .idle, since: session.workingSince) }
+        }.frame(minHeight: 44).padding(.vertical, look.rowPadding)
+            .accessibilityElement(children: .combine)
+    }
+    private var look: Look { model.look }
+    private func open(_ bot: Bot) {
+        if let session = model.botSession(bot.id) { opened = session } else { openingBot = bot.id; model.openBot(bot.id) }
+    }
+    @ViewBuilder private var botSection: some View {
+        if model.canManageAgents {
+            Section {
+                ForEach(model.profileBots) { bot in PhoneBotRow(model: model, bot: bot, opening: openingBot == bot.id, open: { open(bot) }, edit: { editingBot = bot }) }
+                if model.profileBots.isEmpty {
+                    Button(L10n.text("Nuevo bot…"), systemImage: "sparkles") { choosingBot = true }.disabled(!model.hostAvailable)
+                }
+            } header: {
+                HStack {
+                    Text(look.name("bots", "Bots")); Spacer()
+                    if !model.profileBots.isEmpty {
+                        Button(L10n.text("Nuevo bot…"), systemImage: "plus") { choosingBot = true }.labelStyle(.iconOnly).disabled(!model.hostAvailable)
+                    }
+                }
+            }
+        }
+    }
+    private var profileEmpty: Bool {
+        model.visibleSessions.isEmpty && groups.isEmpty && model.profileBots.isEmpty
+            && !model.hiddenSessions.contains { model.currentProfile == nil || ($0.profile ?? "personal") == model.currentProfile?.id }
+    }
+    @ViewBuilder private var terminalSection: some View {
+        if profileEmpty || activeSessions.contains(where: { $0.group == nil }) {
+            Section {
+                if model.sessions.isEmpty {
+                    Text(model.hostAvailable ? L10n.text("Comparte una sesión desde Dispositivos en tu Mac.") : L10n.text("Las sesiones aparecerán cuando tu Mac se conecte."))
+                        .foregroundStyle(.secondary).padding(.vertical, 8)
+                } else if profileEmpty {
+                    Text(L10n.text("No hay terminales en este perfil.")).foregroundStyle(.secondary).padding(.vertical, 8)
+                }
+                ForEach(activeSessions.filter { $0.group == nil }) { session in sessionRow(session) }
+            } header: { Text(look.name("terminals", "Terminales")) }
+        }
+    }
+    private func groupSection(_ group: SessionGroup) -> some View {
+        Section {
+            DisclosureGroup(isExpanded: Binding(
+                get: { !collapsedGroupIDs.contains(group.id) },
+                set: { if $0 { collapsedGroupIDs.remove(group.id) } else { collapsedGroupIDs.insert(group.id) } }
+            )) {
+                let members = activeSessions.filter { $0.group?.id == group.id }
+                ForEach(members) { session in sessionRow(session) }
+                // Hidden sessions still live in the group on the Mac, so it is not empty.
+                if !(model.visibleSessions + model.hiddenSessions).contains(where: { $0.running && $0.group?.id == group.id }) {
+                    if model.canCreate {
+                        Button(L10n.text("Nueva terminal"), systemImage: "plus") { model.create(profile: model.currentProfile?.id, groupID: group.id) }
+                            .disabled(!model.hostAvailable)
+                    } else { Text(L10n.text("Sin terminales")).foregroundStyle(.secondary) }
+                }
+            } label: {
+                HStack {
+                    Label { Text(group.name) } icon: { SessionGroupMark(group: group) }.foregroundStyle(AFKStyle.groupColor(group.color))
+                    Spacer()
+                    Text(String(activeSessions.filter { $0.group?.id == group.id }.count)).foregroundStyle(.secondary)
+                    if model.canCreate && !model.profiles.isEmpty {
+                        Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
+                            model.create(profile: model.currentProfile?.id, groupID: group.id)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!model.hostAvailable)
+                    }
+                }
+                .contextMenu {
+                    if model.canCreate && !model.profiles.isEmpty {
+                        Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
+                            model.create(profile: model.currentProfile?.id, groupID: group.id)
+                        }.disabled(!model.hostAvailable)
+                        if model.canManageAgents {
+                            Button(L10n.text("Nueva sesión principal"), systemImage: "crown") { model.createMain(groupID: group.id) }.disabled(!model.hostAvailable)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private var workspaceList: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label(model.hostName, systemImage: "desktopcomputer").font(.headline).lineLimit(1)
+                        Spacer(minLength: 8)
+                        ConnectionIndicator(title: model.hostAvailable ? L10n.text("Mac disponible") : L10n.text("Mac sin conexión"), connected: model.hostAvailable)
+                    }
+                    if !model.hostAvailable {
+                        Text(L10n.text("Mantén AFK abierto en tu Mac para acceder a sus sesiones."))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button(L10n.text("Volver a conectar"), systemImage: "arrow.clockwise") { model.reconnect() }
+                            .frame(minHeight: 44)
+                    }
+                }.padding(.vertical, 2)
+            }
+            if model.profiles.count > 1 {
+                Section { profilePicker }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
+            if let id = model.lastHiddenSessionID, let hidden = model.hiddenSessions.first(where: { $0.id == id }) {
+                Section {
+                    Text(L10n.format("Ocultaste %@ en este dispositivo", hidden.name)).font(.subheadline)
+                    Button(L10n.text("Deshacer")) { model.showSession(id) }
+                }
+            }
+            ForEach(look.sections, id: \.self) { section in
+                switch section {
+                case .bots: botSection
+                case .terminals:
+                    terminalSection
+                case .groups:
+                    ForEach(groups) { group in groupSection(group) }
+                }
+            }
+            if model.visibleSessions.contains(where: { !$0.running }) {
+                Section(L10n.text("Terminadas")) {
+                    ForEach(model.visibleSessions.filter { !$0.running }) { session in sessionRow(session) }
+                }
+            }
+            if !model.hiddenSessions.isEmpty {
+                Section {
+                    DisclosureGroup(L10n.format("Ocultas (%lld)", model.hiddenSessions.count)) {
+                        ForEach(model.hiddenSessions) { session in sessionRow(session, hidden: true) }
+                    }
+                } footer: { Text(L10n.text(model.canManageAgents ? "Ocultar no detiene la terminal." : "Ocultar no detiene la terminal. Los grupos se organizan en el Mac.")) }
+            }
+        }
+    }
+    private var optionsMenu: some View {
+        Menu {
+            if model.canManageAgents {
+                Button(L10n.text("Nuevo bot…"), systemImage: "sparkles") { choosingBot = true }.disabled(!model.hostAvailable)
+                Button(L10n.text("Agentes"), systemImage: "clock.arrow.circlepath") { showAgents = true }
+                Button(L10n.text("Personalizar AFK…"), systemImage: "paintbrush") { customizing = true }.disabled(!model.hostAvailable)
+                if !look.actions.isEmpty {
+                    Menu(L10n.text("Acciones"), systemImage: "bolt") {
+                        ForEach(look.actions) { action in Button(action.title, systemImage: action.symbol) { model.runAction(action.id) } }
+                    }.disabled(!model.hostAvailable)
+                }
+            }
+            Button(L10n.text("Reconectar"), systemImage: "arrow.clockwise") { model.reconnect() }
+            Button(L10n.text("Vincular otro Mac…"), systemImage: "plus") { showPair = true }
+        } label: { Label(L10n.text("Opciones"), systemImage: "ellipsis.circle") }
     }
     var body: some View {
         NavigationStack {
@@ -108,91 +267,7 @@ struct PhoneHome: View {
                         }.padding(24).frame(maxWidth: 540, alignment: .leading).frame(maxWidth: .infinity)
                     }
                 } else {
-                    List {
-                        Section {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label(model.hostName, systemImage: "desktopcomputer").font(.headline)
-                                ConnectionIndicator(title: model.hostAvailable ? L10n.text("Mac disponible") : L10n.text("Mac sin conexión"), connected: model.hostAvailable)
-                                if !model.hostAvailable {
-                                    Text(L10n.text("Mantén AFK abierto en tu Mac para acceder a sus sesiones."))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                    Button(L10n.text("Volver a conectar"), systemImage: "arrow.clockwise") { model.reconnect() }
-                                        .frame(minHeight: 44)
-                                }
-                            }.padding(.vertical, 8)
-                        }
-                        if model.profiles.count > 1 {
-                            Section { profilePicker }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                        }
-                        if let id = model.lastHiddenSessionID, let hidden = model.hiddenSessions.first(where: { $0.id == id }) {
-                            Section {
-                                Text(L10n.format("Ocultaste %@ en este dispositivo", hidden.name)).font(.subheadline)
-                                Button(L10n.text("Deshacer")) { model.showSession(id) }
-                            }
-                        }
-                        let profileEmpty = model.visibleSessions.isEmpty && groups.isEmpty
-                            && !model.hiddenSessions.contains { model.currentProfile == nil || ($0.profile ?? "personal") == model.currentProfile?.id }
-                        if profileEmpty || activeSessions.contains(where: { $0.group == nil }) {
-                            Section {
-                                if model.sessions.isEmpty {
-                                    Text(model.hostAvailable ? L10n.text("Comparte una sesión desde Dispositivos en tu Mac.") : L10n.text("Las sesiones aparecerán cuando tu Mac se conecte."))
-                                        .foregroundStyle(.secondary).padding(.vertical, 8)
-                                } else if profileEmpty {
-                                    Text(L10n.text("No hay terminales en este perfil.")).foregroundStyle(.secondary).padding(.vertical, 8)
-                                }
-                                ForEach(activeSessions.filter { $0.group == nil }) { session in sessionRow(session) }
-                            } header: { Text(L10n.text(groups.isEmpty ? "Tus sesiones" : "Sin grupo")) }
-                        }
-                        ForEach(groups) { group in
-                            Section {
-                                DisclosureGroup(isExpanded: Binding(
-                                    get: { !collapsedGroupIDs.contains(group.id) },
-                                    set: { if $0 { collapsedGroupIDs.remove(group.id) } else { collapsedGroupIDs.insert(group.id) } }
-                                )) {
-                                    let members = activeSessions.filter { $0.group?.id == group.id }
-                                    ForEach(members) { session in sessionRow(session) }
-                                    // Hidden sessions still live in the group on the Mac, so it is not empty.
-                                    if !(model.visibleSessions + model.hiddenSessions).contains(where: { $0.running && $0.group?.id == group.id }) {
-                                        if model.canCreate {
-                                            Button(L10n.text("Nueva terminal"), systemImage: "plus") { model.create(profile: model.currentProfile?.id, groupID: group.id) }
-                                                .disabled(!model.hostAvailable)
-                                        } else { Text(L10n.text("Sin terminales")).foregroundStyle(.secondary) }
-                                    }
-                                } label: {
-                                    HStack {
-                                        Label { Text(group.name) } icon: { SessionGroupMark(group: group) }.foregroundStyle(AFKStyle.groupColor(group.color))
-                                        Spacer()
-                                        Text(String(activeSessions.filter { $0.group?.id == group.id }.count)).foregroundStyle(.secondary)
-                                        if model.canCreate && !model.profiles.isEmpty {
-                                            Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
-                                                model.create(profile: model.currentProfile?.id, groupID: group.id)
-                                            }
-                                            .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!model.hostAvailable)
-                                        }
-                                    }
-                                    .contextMenu {
-                                        if model.canCreate && !model.profiles.isEmpty {
-                                            Button(L10n.text("Nueva terminal en este grupo"), systemImage: "plus") {
-                                                model.create(profile: model.currentProfile?.id, groupID: group.id)
-                                            }.disabled(!model.hostAvailable)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if model.visibleSessions.contains(where: { !$0.running }) {
-                            Section(L10n.text("Terminadas")) {
-                                ForEach(model.visibleSessions.filter { !$0.running }) { session in sessionRow(session) }
-                            }
-                        }
-                        if !model.hiddenSessions.isEmpty {
-                            Section {
-                                DisclosureGroup(L10n.format("Ocultas (%lld)", model.hiddenSessions.count)) {
-                                    ForEach(model.hiddenSessions) { session in sessionRow(session, hidden: true) }
-                                }
-                            } footer: { Text(L10n.text(model.canManageAgents ? "Ocultar no detiene la terminal." : "Ocultar no detiene la terminal. Los grupos se organizan en el Mac.")) }
-                        }
-                    }
+                    workspaceList
                 }
             }
             .navigationTitle("AFK")
@@ -203,13 +278,7 @@ struct PhoneHome: View {
                             .disabled(!model.hostAvailable || !model.canCreate)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            if model.canManageAgents {
-                                Button(L10n.text("Agentes"), systemImage: "clock.arrow.circlepath") { showAgents = true }
-                            }
-                            Button(L10n.text("Reconectar"), systemImage: "arrow.clockwise") { model.reconnect() }
-                            Button(L10n.text("Vincular otro Mac…"), systemImage: "plus") { showPair = true }
-                        } label: { Label(L10n.text("Opciones"), systemImage: "ellipsis.circle") }
+                        optionsMenu
                         .accessibilityLabel(L10n.text("Opciones de conexión"))
                     }
                 }
@@ -224,11 +293,22 @@ struct PhoneHome: View {
             .sheet(isPresented: $showPair) { PairForm(model: model) }
             .sheet(isPresented: $choosingNewTerminal) { NewTerminalForm(model: model) }
             .sheet(isPresented: $showAgents) { PhoneAgents(model: model) }
+            .sheet(isPresented: $choosingBot) { PhoneBotGallery(model: model) }
+            .sheet(isPresented: $customizing) { PhoneCustomize(model: model) }
+            .sheet(item: $editingBot) { PhoneBotEditor(model: model, bot: $0) }
+            .navigationDestination(item: $opened) { PhoneTerminal(model: model, session: $0, title: $0.name) }
+            .onChange(of: model.sessions) { _, _ in
+                guard let id = openingBot, let session = model.botSession(id) else { return }
+                openingBot = nil; opened = session
+            }
+            .onChange(of: model.error) { _, error in if error != nil { openingBot = nil } }
+            .onChange(of: model.hostAvailable) { _, available in if !available { openingBot = nil } }
             .alert(L10n.text("No se pudo completar la acción"), isPresented: Binding(
                 get: { model.error != nil && !showPair },
                 set: { if !$0 { model.error = nil } }
             )) { Button(L10n.text("Aceptar")) { model.error = nil } } message: { Text(model.error ?? "") }
         }
+        .environment(\.look, look).tint(look.accent.flatMap(Color.init(hex:)))
     }
 }
 
@@ -546,6 +626,7 @@ struct PhoneTerminal: View {
     @StateObject private var dictation = PhoneDictation()
     @FocusState private var typing: Bool
     @State private var composing = false
+    @Environment(\.look) private var look
     private var currentSession: SessionInfo { model.sessions.first(where: { $0.id == session.id }) ?? session }
     private var terminalTitle: String {
         let duplicate = model.sessions.filter { $0.name == currentSession.name && $0.context == currentSession.context }.count > 1
@@ -562,9 +643,9 @@ struct PhoneTerminal: View {
                 .overlay(alignment: .top) { notices }
             if writing { inputBar } else { statusBar }
         }
-        .toolbarBackground(AFKStyle.terminalBackground, for: .navigationBar)
+        .toolbarBackground(look.terminalBackground, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarColorScheme(look.terminalIsDark ? .dark : .light, for: .navigationBar)
         .toolbar(immersive ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(immersive)
         .animation(.easeOut(duration: 0.2), value: immersive)
