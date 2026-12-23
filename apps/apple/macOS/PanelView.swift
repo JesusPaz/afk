@@ -128,7 +128,7 @@ struct CustomizeSheet: View {
             }
             Divider()
             Toggle(L10n.text("Enseñar a Claude Code a cambiar AFK"), isOn: Binding(get: { customizer.claudeKnowsAFK }, set: customizer.setClaudeKnowsAFK))
-            Text(L10n.text("Añade una skill a tu Claude Code para que cualquier conversación pueda crear bots, organizar sesiones o cambiar la apariencia cuando se lo pidas."))
+            Text(L10n.text("Añade una skill y permisos a tu Claude Code. Cualquier conversación podrá abrir, cerrar, renombrar y agrupar terminales, manejar bots y cambiar la apariencia sin preguntarte. Para ejecutar comandos nuevos sí te pedirá permiso."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(L10n.text("Abrir carpeta")) { NSWorkspace.shared.open(customizer.folder) }

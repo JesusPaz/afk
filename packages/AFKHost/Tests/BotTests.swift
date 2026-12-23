@@ -250,6 +250,134 @@ import AFKCore
         XCTAssertTrue(host.bots.isEmpty)
     }
 
+    /// The real `afk` command, while AFK answers as it does every second.
+    private func afk(_ arguments: [String], input: String? = nil, _ host: HostController) async throws -> (code: Int32, text: String) {
+        let process = Process(), pipe = Pipe(), stdin = Pipe()
+        process.executableURL = inbox.appendingPathComponent("bin/afk"); process.arguments = arguments
+        process.standardOutput = pipe; process.standardError = pipe; process.standardInput = stdin
+        try process.run()
+        try stdin.fileHandleForWriting.write(contentsOf: Data((input ?? "").utf8)); try stdin.fileHandleForWriting.close()
+        while process.isRunning { if arguments.first != "state" { host.readAgentInbox() }; try? await Task.sleep(for: .milliseconds(20)) }
+        return (process.terminationStatus, String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+
+    func testClaudeOrganizesEverythingWithOneCommand() async throws {
+        let host = host(); host.readAgentInbox()
+        let a = try XCTUnwrap(host.create()), b = try XCTUnwrap(host.create()), c = try XCTUnwrap(host.create())
+        let done = try await afk(["change", """
+            [{"type":"profile","name":"Client"},
+             {"type":"group","name":"API","color":"teal","profile":"Client"},
+             {"type":"group","name":"Web","profile":"Client","position":1},
+             {"type":"session","id":"\(a.id)","name":"It's a","group":"API"},
+             {"type":"session","id":"\(b.id)","group":"API","position":1,"main":true},
+             {"type":"session","id":"\(c.id)","hidden":true},
+             {"type":"look","accent":"#112233","sidebar":{"density":"compact"}}]
+            """], host)
+        XCTAssertEqual(done.code, 0, done.text); XCTAssertEqual(done.text, "Done.\n")
+        XCTAssertEqual(host.groups.map(\.name), ["Web", "API"])
+        let api = try XCTUnwrap(host.groups.last)
+        XCTAssertEqual(a.name, "It's a"); XCTAssertEqual(a.groupID, api.id); XCTAssertEqual(host.profileName(a.profile), "Client")
+        XCTAssertTrue(b.isMain); XCTAssertTrue(c.isHidden)
+        XCTAssertEqual(host.sessions.map(\.id), [b.id, a.id, c.id])
+        XCTAssertEqual(host.customizer?.look.accent, "#112233"); XCTAssertEqual(host.customizer?.look.density, .compact)
+
+        // The answer comes after the new state is written.
+        let state = try await afk(["state"], host)
+        XCTAssertTrue(state.text.contains("It's a"))
+
+        let more = try await afk(["change"], input: #"[{"type":"session","id":"\#(a.id)","group":""},{"type":"session","id":"\#(c.id)","show":true},{"type":"group","id":"\#(api.id)","delete":true},{"type":"look","accent":null}]"#, host)
+        XCTAssertEqual(more.code, 0, more.text)
+        XCTAssertNil(a.groupID); XCTAssertNil(b.groupID, "A deleted group leaves its terminals open"); XCTAssertTrue(b.running)
+        XCTAssertFalse(c.isHidden); XCTAssertEqual(host.shown, c.id); XCTAssertEqual(host.groups.map(\.name), ["Web"])
+        XCTAssertNil(host.customizer?.look.accent); XCTAssertEqual(host.customizer?.look.density, .compact, "The rest stays")
+
+        // One mistake says which, and does not stop the others.
+        let partly = try await afk(["change", #"[{"type":"session","id":"nope","close":true},{"type":"session","id":"\#(a.id)","name":"Yes"},{"type":"look","accent":"red"},7]"#], host)
+        XCTAssertEqual(partly.code, 1); XCTAssertEqual(a.name, "Yes")
+        XCTAssertTrue(partly.text.contains("Item 1: " + AgentInbox.Rejection.unknownSession.rawValue)); XCTAssertTrue(partly.text.contains("Item 3: accent"))
+        XCTAssertTrue(partly.text.contains("Item 4: ")); XCTAssertFalse(partly.text.contains("Item 2"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path).sorted(), ["README.md", "bin", "state.json"], "Nothing is left behind")
+    }
+
+    func testClaudeClosesTerminalsButAsksBeforeLosingWork() async throws {
+        let host = host(); host.readAgentInbox()
+        let idle = try XCTUnwrap(host.create()), working = try XCTUnwrap(host.create())
+        await wait { working.lastDirectory != nil && !working.busy }
+        working.localInput(Data("sleep 30\r".utf8))
+        await wait { working.busy }
+        let answer = try await afk(["change", #"[{"type":"session","id":"\#(idle.id)","close":true},{"type":"session","id":"\#(working.id)","close":true}]"#], host)
+        XCTAssertEqual(answer.text, "Item 2: " + AgentInbox.Rejection.sessionBusy.rawValue + "\n")
+        await wait { host.sessions.count == 1 }
+        XCTAssertEqual(host.sessions.map(\.id), [working.id]); XCTAssertTrue(working.running)
+        let forced = try await afk(["change", #"{"type":"session","id":"\#(working.id)","close":true,"force":true}"#], host)
+        XCTAssertEqual(forced.code, 0)
+        await wait { host.sessions.isEmpty }
+        XCTAssertTrue(host.sessions.isEmpty)
+    }
+
+    func testOnlyAfkRunMayCarryCommands() async throws {
+        let host = host(); host.readAgentInbox()
+        let group = try XCTUnwrap(host.createGroup(name: "G"))
+        for item in [#"{"type":"session","command":"true"}"#, #"{"type":"group","id":"\#(group.id)","command":"true"}"#,
+                     #"{"type":"bot","name":"B","instructions":"x","precheck":"true"}"#, #"{"name":"A","group":"G","prompt":"x","time":"07:00","precheck":"true"}"#,
+                     #"{"type":"look","actions":[{"title":"X","command":"true"}]}"#] {
+            let answer = try await afk(["change", item], host)
+            XCTAssertEqual(answer.text, AgentInbox.Rejection.needsRun.rawValue + "\n", item)
+        }
+        XCTAssertTrue(host.sessions.isEmpty); XCTAssertTrue(host.bots.isEmpty); XCTAssertTrue(host.agents.isEmpty); XCTAssertNil(host.groupStarts[group.id]?.command)
+        let run = try await afk(["run", #"{"type":"session","name":"T","command":"true"}"#], host)
+        XCTAssertEqual(run.code, 0, run.text); XCTAssertEqual(host.sessions.first?.startCommand, "true")
+        XCTAssertEqual(ScheduledAgent.quoted("--dangerously-skip-permissions"), "' --dangerously-skip-permissions'", "A prompt is never one of Claude Code's options")
+    }
+
+    func testClaudeManagesBotsAndAgents() async throws {
+        let host = host(); host.readAgentInbox()
+        let group = try XCTUnwrap(host.createGroup(name: "G"))
+        var bot = Bot(name: "B", instructions: "x"); bot.directory = root.path
+        XCTAssertTrue(host.saveBot(bot))
+        XCTAssertNil(try drop(#"{"type":"bot","id":"\#(bot.id)","open":true}"#, host))
+        let terminal = try XCTUnwrap(host.botSession(bot.id))
+        XCTAssertEqual(try drop(#"{"type":"session","id":"\#(terminal.id)","name":"No"}"#, host), AgentInbox.Rejection.unknownSession.rawValue)
+        XCTAssertNil(try drop(#"{"type":"session","id":"\#(terminal.id)","close":true,"force":true}"#, host))
+        XCTAssertNil(host.botSession(bot.id)); XCTAssertEqual(host.bots.count, 1)
+        XCTAssertNil(try drop(#"{"name":"A","group":"G","prompt":"look","time":"07:00","precheck":"true"}"#, host))
+        let agent = try XCTUnwrap(host.agents.first)
+        XCTAssertNil(try drop(#"{"type":"agent","id":"\#(agent.id)","time":"08:30","enabled":false}"#, host))
+        XCTAssertEqual(host.agents.first?.time, 8 * 60 + 30); XCTAssertEqual(host.agents.first?.prompt, "look"); XCTAssertEqual(host.agents.first?.enabled, false)
+        XCTAssertEqual(host.agents.first?.precheck, "true"); XCTAssertEqual(host.agents.first?.groupID, group.id)
+        XCTAssertNil(try drop(#"{"type":"agent","id":"\#(agent.id)","delete":true}"#, host)); XCTAssertTrue(host.agents.isEmpty)
+        XCTAssertEqual(try drop(#"{"type":"agent","id":"\#(agent.id)","delete":true}"#, host), AgentInbox.Rejection.unknownAgent.rawValue)
+    }
+
+    func testTheAfkCommandIsFoundInItsTerminals() async throws {
+        let host = host(); host.readAgentInbox()
+        let session = try XCTUnwrap(host.create())
+        XCTAssertTrue(session.environment["PATH"]?.hasSuffix(":" + inbox.path + "/bin") == true)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: inbox.path + "/bin/afk"))
+    }
+
+    func testPermissionsKeepTheRestOfClaudeSettings() throws {
+        let rules = ClaudePermissions.rules
+        for text in ["{}", "{\n  \"model\": \"opus\",\n  \"env\": {\"A\": \"1\"}\n}\n", #"{"permissions": {}}"#, #"{"permissions": {"deny": ["Read(./{a,b})"], "allow": ["Bash(ls)"]}, "z": 1.50}"#,
+                     #"{"permissions": {"allow": []}}"#, "{\"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\",\n      \"Bash(afk state)\"\n    ]\n  }, \"a\": [1]}"] {
+            guard let added = ClaudePermissions.adding(to: text) else { XCTAssertTrue(text.contains("deny"), text); continue }
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(added.utf8)) as? [String: Any])
+            let allow = try XCTUnwrap((object["permissions"] as? [String: Any])?["allow"] as? [String])
+            XCTAssertTrue(rules.allSatisfy(allow.contains)); XCTAssertEqual(Set(allow).count, allow.count)
+            XCTAssertEqual(ClaudePermissions.adding(to: added), added, "Twice changes nothing")
+            let removed = try XCTUnwrap(ClaudePermissions.removing(from: added))
+            XCTAssertFalse(removed.contains("afk"))
+        }
+        XCTAssertNil(ClaudePermissions.adding(to: "{ // a comment\n}"), "A file it cannot read stays as it is")
+        // Through a link, as dotfiles usually are.
+        let real = root.appendingPathComponent("real.json"), link = root.appendingPathComponent("settings.json")
+        try Data(#"{"model": "opus"}"#.utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        XCTAssertTrue(ClaudePermissions.set(true, in: link))
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+        XCTAssertTrue(try String(contentsOf: real, encoding: .utf8).contains(#""model": "opus""#))
+    }
+
     func testCustomizationReloadsAndSurvivesMistakes() throws {
         let host = host(), customizer = try XCTUnwrap(host.customizer)
         let file = customize.appendingPathComponent("afk.json")

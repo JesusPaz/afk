@@ -8,6 +8,7 @@ struct BotFile: Decodable {
     var symbol: String?, color: String?, emoji: String?
     var time: String?, until: String?, every: Int?, days: [String]?
     var precheck: String?, enabled: Bool?, delete: Bool?
+    var run: Bool?, open: Bool?, restart: Bool?
 
     /// Only the fields present change; an empty string clears one.
     func bot(changing existing: Bot?) -> Result<Bot, AgentInbox.Rejection> {

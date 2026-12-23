@@ -76,8 +76,16 @@ or universally more secure than another product.
   session or bot, run a bot or run one of your own actions.
 - `state.json` (owner-only) lists the names, folders and activity of open sessions for
   Claude Code to organize them. It never contains terminal output.
-- The optional Claude Code skill is written only when you turn it on, and holds the paths
-  of these two folders.
+- The optional Claude Code skill is written only when you turn it on. The same switch adds
+  `Skill(afk)`, `Bash(afk state)`, `Bash(afk help)` and `Bash(afk change *)` to the allowed
+  rules in your Claude Code settings, keeping the rest of the file, and removes them when
+  turned off.
+- `afk change` therefore runs without asking, so AFK rejects anything in it that carries a
+  command to execute (`command`, `precheck`, `actions`); those need `afk run`, which Claude
+  Code asks about. A misled Claude could still close, rename or hide terminals, start a
+  bot you already have, or open Claude Code with a prompt, always under your own Claude
+  Code permissions. Prompts can never become Claude Code options.
+- `afk` cannot read or type in other terminals.
 - The agent folder (`~/Library/Application Support/AFK/Agents`) accepts JSON files
   from anything running as your user, which could already change AFK's preferences.
   Files are bounded (16 files, 16 KiB each), rejections are written as fixed text, and

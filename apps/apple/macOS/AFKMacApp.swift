@@ -718,6 +718,11 @@ struct MacWorkspace: View {
             // An empty group stays selected while it has no terminals of its own.
             if let selected, selected != WorkspaceItem.overview, selectedBot == nil, !next.contains(selected), selectedGroupID == nil || !visible(groupID: selectedGroupID).isEmpty { self.selected = nil }
         }
+        .onChange(of: host.shown) { _, id in
+            guard let id else { return }
+            if let session = host.sessions.first(where: { $0.id == id && $0.running }) { open(session) }
+            host.shown = nil
+        }
         .onChange(of: selected) { _, next in
             if let next { lastSelection[profile] = next }
         }
@@ -797,36 +802,37 @@ struct MacWorkspace: View {
         )) { Button(L10n.text("Aceptar")) { host.error = nil } } message: { Text(host.error ?? "") }
     }
     private var sidebar: some View {
-        List(selection: $selected) {
-            Section {
-                HStack(spacing: 8) {
-                    Image(systemName: "rectangle.grid.2x2").foregroundStyle(.secondary).frame(width: 20)
-                    Text(look.name("overview", "Vista general"))
-                    Spacer(minLength: 4)
-                    if readyCount(profile) > 0 { ReadyBadge(count: readyCount(profile)) }
-                }.padding(.vertical, look.rowPadding).tag(WorkspaceItem.overview)
-            }
-            ForEach(look.sections, id: \.self) { section in
-                switch section {
-                case .bots: botSection
-                case .terminals: terminalSection
-                case .groups: ForEach(shownGroups) { group in groupSection(group) }
+        // Stacked, not inset: rows scrolling under the tabs or the footer would show through them.
+        VStack(spacing: 0) {
+            profileSwitcher.padding(.horizontal, 12).padding(.bottom, 6)
+            List(selection: $selected) {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.grid.2x2").foregroundStyle(.secondary).frame(width: 20)
+                        Text(look.name("overview", "Vista general"))
+                        Spacer(minLength: 4)
+                        if readyCount(profile) > 0 { ReadyBadge(count: readyCount(profile)) }
+                    }.padding(.vertical, look.rowPadding).tag(WorkspaceItem.overview)
                 }
+                ForEach(look.sections, id: \.self) { section in
+                    switch section {
+                    case .bots: botSection
+                    case .terminals: terminalSection
+                    case .groups: ForEach(shownGroups) { group in groupSection(group) }
+                    }
+                }
+                hiddenAndEndedSection
             }
-            hiddenAndEndedSection
-        }
-        .listStyle(.sidebar).environment(\.defaultMinListRowHeight, look.rowHeight)
-        .scrollContentBackground(.hidden)
-        .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
-        .safeAreaInset(edge: .top) { profileSwitcher.padding(.horizontal, 12).padding(.bottom, 6) }
-        // Dropping on empty sidebar space takes a session out of its group.
-        .dropDestination(for: SessionDrag.self) { items, _ in
-            drop(items, into: nil)
-        } isTargeted: { targetedGroup = $0 ? "ungrouped" : nil }
-        .overlay { dropHighlight(targetedGroup == "ungrouped").padding(4).allowsHitTesting(false) }
-        .safeAreaInset(edge: .bottom) {
+            .listStyle(.sidebar).environment(\.defaultMinListRowHeight, look.rowHeight)
+            .scrollContentBackground(.hidden)
+            // Dropping on empty sidebar space takes a session out of its group.
+            .dropDestination(for: SessionDrag.self) { items, _ in
+                drop(items, into: nil)
+            } isTargeted: { targetedGroup = $0 ? "ungrouped" : nil }
+            .overlay { dropHighlight(targetedGroup == "ungrouped").padding(4).allowsHitTesting(false) }
             sidebarFooter
         }
+        .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
         .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
     }
     private var hiddenAndEndedSection: some View {
