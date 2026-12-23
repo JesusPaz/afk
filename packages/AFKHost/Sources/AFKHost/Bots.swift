@@ -26,7 +26,7 @@ extension HostController {
             bot.created = old.created; bot.lastRun = old.lastRun; bot.lastResult = old.lastResult
             bot.conversation = old.conversation; bot.started = old.started
             // Editing never makes a past time run at once.
-            if bot.time != old.time || bot.weekdays != old.weekdays || bot.every != old.every { bot.lastRun = Date() }
+            if bot.time != old.time || bot.weekdays != old.weekdays || bot.every != old.every || (bot.enabled && !old.enabled) { bot.lastRun = Date() }
             // Claude Code keeps a conversation with the folder it began in, and its instructions too.
             if bot.directory != old.directory || bot.instructions != old.instructions { bot.startOver() }
             bots[index] = bot
@@ -42,6 +42,7 @@ extension HostController {
     }
     public func deleteBot(id: String) {
         if let session = botSession(id) { closeAndRemove(id: session.id) }
+        forgetUnrestored(bot: id)
         bots.removeAll { $0.id == id }; organizationChanged()
     }
     public func moveBot(id: String, offset: Int) {
@@ -87,15 +88,16 @@ extension HostController {
         // A slot counts as run once tried, so a failure never retries every few seconds.
         finishBot(id, nil, at: slot)
         guard let precheck = bot.precheck else { reopenBot(id: id, prompt: bot.runPrompt); return }
+        guard let directory = existingDirectory(bot.directory) else { missingFolder(of: bot); return }
         botsStarting.insert(id)
-        let directory = startDirectory(GroupStart(directory: bot.directory)) ?? FileManager.default.homeDirectoryForCurrentUser
+        let began = Date()
         Task { [weak self] in
-            let passed = await Self.runPrecheck(precheck, directory: directory)
+            let passed = await Self.runPrecheck(precheck, directory: directory ?? FileManager.default.homeDirectoryForCurrentUser)
             guard let self else { return }
             self.botsStarting.remove(id)
             if !passed { self.finishBot(id, .nothingToDo); return }
-            // The person may have started talking to it meanwhile.
-            if self.botSession(id)?.busy == true { self.finishBot(id, .stillRunning) }
+            // The person may have started talking to it, or be halfway through a line.
+            if let session = self.botSession(id), session.busy || (session.lastInput ?? .distantPast) > began { self.finishBot(id, .stillRunning) }
             else { self.reopenBot(id: id, prompt: bot.runPrompt) }
         }
     }
@@ -112,13 +114,19 @@ extension HostController {
             if old.running { self.finishBot(id, .failed) } else { self.startBot(id: id, prompt: prompt) }
         }
     }
+    private func missingFolder(of bot: Bot) {
+        error = L10n.format("La carpeta de %@ no existe. Cámbiala en el bot.", bot.name)
+        finishBot(bot.id, .failed)
+    }
+    /// Nil when a folder was asked for and is not there: its command must not run somewhere else.
+    private func existingDirectory(_ path: String?) -> URL?? {
+        guard let path else { return .some(nil) }
+        return startDirectory(GroupStart(directory: path)).map { .some($0) }
+    }
     @discardableResult private func startBot(id: String, prompt: String?) -> HostSession? {
         guard let bot = bots.first(where: { $0.id == id }) else { return nil }
-        let directory = startDirectory(GroupStart(directory: bot.directory))
-        if bot.directory != nil && directory == nil {
-            error = L10n.format("La carpeta de %@ no existe. Cámbiala en el bot.", bot.name)
-            finishBot(id, .failed); return nil
-        }
+        guard let directory = existingDirectory(bot.directory) else { missingFolder(of: bot); return nil }
+        forgetUnrestored(bot: id)
         guard let session = create(name: bot.name, profile: WorkspaceProfile(rawValue: bot.profile), directory: directory,
                                    run: bot.command(prompt: prompt), bot: id) else { finishBot(id, .failed); return nil }
         // Its own name, not the title Claude Code gives the conversation.
@@ -139,8 +147,10 @@ extension HostController {
             }
             session.localInput(Data((action.command + "\r").utf8)); return session
         }
-        return create(name: action.title, profile: profile, groupID: groupID, local: local,
-                      directory: startDirectory(GroupStart(directory: action.directory)), run: action.command)
+        guard let directory = existingDirectory(action.directory) else {
+            error = L10n.format("La carpeta de la acción %@ no existe.", action.title); return nil
+        }
+        return create(name: action.title, profile: profile, groupID: groupID, local: local, directory: directory, run: action.command)
     }
     /// Opens Claude Code to change AFK itself: its look, bots, groups, commands and panels.
     @discardableResult public func customize(wish: String?, profile: WorkspaceProfile = .personal, local: Bool = true) -> HostSession? {
@@ -213,9 +223,10 @@ extension HostController {
                 if let destination { moveSession(id: id, groupID: destination.id) }
             } else {
                 let command = item.prompt.map { "claude " + ScheduledAgent.quoted($0.split(whereSeparator: \.isNewline).joined(separator: " ")) } ?? item.command
+                guard let directory = existingDirectory(item.folder) else { return .missingFolder }
                 guard command.map({ $0.count <= 4000 && !$0.contains(where: \.isNewline) }) ?? true, !atSessionLimit,
                       let created = create(name: item.name ?? "Shell", profile: target, groupID: destination?.id,
-                                           directory: startDirectory(GroupStart(directory: item.folder)), run: command) else { return .cannotOpen }
+                                           directory: directory, run: command) else { return .cannotOpen }
                 session = created
             }
             if let main = item.main { setMain(id: session.id, main: main) }
@@ -250,7 +261,9 @@ extension HostController {
         case "runBot": if let id = m.botID { runBot(id: id) }
         case "restartBot": if let id = m.botID { restartBot(id: id) }
         case "openBot":
-            guard let id = m.botID, !botsStarting.contains(id) else { return }
+            guard let id = m.botID else { return }
+            // Said aloud, or the phone would wait for a terminal that may never open.
+            guard !botsStarting.contains(id) else { sendError("El bot está comprobando si hay trabajo. Inténtalo en un momento.", client: client); return }
             opened(openBot(id: id))
         case "createMain": if let id = m.groupID { opened(createMain(groupID: id)) }
         case "runAction":

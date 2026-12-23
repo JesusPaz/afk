@@ -77,12 +77,20 @@ public final class HostSession: ObservableObject, Identifiable {
     func refreshJob() {
         let now = running && !closing ? process.foregroundName : nil
         if now != job { job = now; metadataChanged() }
+        // An agent that crashed leaves its last title behind; the shell in front means it is gone.
+        if process.foregroundJob == nil {
+            setWorking(false)
+            if hasAgent { hasAgent = false; metadataChanged() }
+        }
     }
     // Codex appends " | <directory>" to its title; the context already says where the shell is.
     private var shownTitle: String? {
         guard let title = reportedTitle else { return nil }
-        // Shells title an idle terminal "user@host:folder"; only the folder says anything.
-        if let place = title.range(of: #"^[^\s@:]+@[^\s:]+:\s*"#, options: .regularExpression), place.upperBound < title.endIndex {
+        // Shells title an idle terminal "user@host:folder". On this Mac only the folder says anything;
+        // over SSH the host is what tells two terminals apart.
+        if let place = title.range(of: #"^[^\s@:]+@[^\s:]+:\s*"#, options: .regularExpression), place.upperBound < title.endIndex,
+           let host = title[place].split(separator: "@").last?.prefix(while: { $0 != ":" && $0 != "." }),
+           host.caseInsensitiveCompare(Self.hostName) == .orderedSame {
             return String(title[place.upperBound...])
         }
         guard let separator = title.range(of: " | ", options: .backwards) else { return title }
@@ -90,6 +98,11 @@ public final class HostSession: ObservableObject, Identifiable {
         let home = FileManager.default.homeDirectoryForCurrentUser.lastPathComponent
         guard suffix == context || suffix == home, separator.lowerBound > title.startIndex else { return title }
         return String(title[..<separator.lowerBound])
+    }
+    static var hostName: String {
+        var name = [CChar](repeating: 0, count: 256)
+        gethostname(&name, name.count - 1)
+        return String(String(cString: name).prefix { $0 != "." })
     }
     private var metadataTask: Task<Void, Never>?
     private(set) var startCommand: String?
@@ -184,7 +197,7 @@ public final class HostSession: ObservableObject, Identifiable {
     /// Cleared once the shell is back in front, so a terminal that left Claude reopens as a shell.
     private(set) var claudeSession: ClaudeSession?
     /// True while something other than the shell is in front and is not an idle Claude Code prompt.
-    var busy: Bool { activity == .working || process.foregroundJob.map { !hasAgent && ClaudeSession.running(pid: $0) == nil || ClaudeSession.isBusy(pid: $0) } ?? false }
+    var busy: Bool { process.foregroundJob.map { activity == .working || !hasAgent && ClaudeSession.running(pid: $0) == nil || ClaudeSession.isBusy(pid: $0) } ?? false }
     func refreshClaudeSession(lookup: (pid_t) -> ClaudeSession? = ClaudeSession.running) -> Bool {
         guard running, !closing else { return false }
         let now = process.foregroundJob.flatMap(lookup)

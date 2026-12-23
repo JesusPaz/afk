@@ -66,11 +66,16 @@ import AFKCore
         host.runBot(id: bot.id)
         XCTAssertEqual(host.bots[0].lastResult, .stillRunning, "Its command has not even started")
         await wait { first.startCommand == nil && !first.busy }
-        first.setWorking(true)
+        first.localInput(Data("sleep 1\r".utf8))
+        await wait { first.busy }
         host.runBot(id: bot.id)
         XCTAssertEqual(host.bots[0].lastResult, .stillRunning)
-        first.setWorking(false)
         await wait { !first.busy }
+        // An agent that crashed while working must not hold the bot back for ever.
+        first.screen?.append(Data("\u{1b}]0;⠂ Checking\u{7}".utf8))
+        XCTAssertEqual(first.activity, .working); XCTAssertFalse(first.busy)
+        first.refreshJob()
+        XCTAssertNotEqual(first.activity, .working); XCTAssertFalse(first.hasAgent)
         host.runBot(id: bot.id)
         await wait { host.botSession(bot.id) != nil }
         let second = try XCTUnwrap(host.botSession(bot.id))
@@ -130,6 +135,64 @@ import AFKCore
         second.restoreSessions()
         await wait { second.sessions.first?.lastDirectory != nil }
         XCTAssertNil(try XCTUnwrap(second.sessions.first).startCommand)
+    }
+
+    func testNothingRunsWhenItsFolderIsGone() async throws {
+        let host = host(), gone = root.appendingPathComponent("gone").path
+        try Data(#"{"actions":[{"id":"c","title":"Clean","command":"touch ran","folder":"\#(gone)"}]}"#.utf8).write(to: customize.appendingPathComponent("afk.json"))
+        host.customizer?.refresh()
+        XCTAssertNil(host.runAction(id: "c")); XCTAssertNotNil(host.error)
+        host.readAgentInbox()
+        XCTAssertEqual(try drop(#"{"type":"session","name":"x","command":"touch ran","folder":"\#(gone)"}"#, host), AgentInbox.Rejection.missingFolder.rawValue)
+        var bot = Bot(name: "Logs", instructions: "x"); bot.directory = gone; bot.precheck = "touch '\(root.path)/ran'"
+        XCTAssertTrue(host.saveBot(bot))
+        host.runBot(id: bot.id)
+        XCTAssertEqual(host.bots[0].lastResult, .failed); XCTAssertTrue(host.botsStarting.isEmpty)
+        XCTAssertTrue(host.sessions.isEmpty)
+    }
+
+    func testResumingAPausedBotWaitsForItsNextTime() throws {
+        let host = host()
+        var bot = Bot(name: "Logs", instructions: "x"); bot.every = 30; bot.enabled = false
+        XCTAssertTrue(host.saveBot(bot))
+        host.bots[0].lastRun = Date().addingTimeInterval(-86_400)
+        bot.enabled = true
+        XCTAssertTrue(host.saveBot(bot))
+        XCTAssertNil(host.bots[0].due(now: Date()))
+    }
+
+    func testTypingDuringThePrecheckKeepsTheTerminal() async throws {
+        let host = host()
+        var bot = Bot(name: "Logs", instructions: "x"); bot.precheck = "sleep 1"
+        XCTAssertTrue(host.saveBot(bot))
+        let session = try XCTUnwrap(host.openBot(id: bot.id))
+        await wait { session.startCommand == nil && !session.busy }
+        host.runBot(id: bot.id)
+        session.localInput(Data("half a li".utf8))
+        await wait { host.botsStarting.isEmpty }
+        XCTAssertEqual(host.bots[0].lastResult, .stillRunning)
+        XCTAssertTrue(host.botSession(bot.id) === session && session.running)
+    }
+
+    func testABotLeftOverAtTheLimitIsNeverOpenedTwice() throws {
+        let first = host(restore: true)
+        let bot = Bot(name: "Logs", instructions: "x")
+        XCTAssertTrue(first.saveBot(bot)); _ = try XCTUnwrap(first.create())
+        XCTAssertNotNil(first.openBot(id: bot.id))
+        first.prepareToQuit(); first.shutdown()
+        let second = host(restore: true)
+        preferences.set(1, forKey: HostController.sessionLimitKey)
+        XCTAssertEqual(second.restoreSessions(), 1); XCTAssertNil(second.botSession(bot.id))
+        preferences.removeObject(forKey: HostController.sessionLimitKey)
+        XCTAssertNotNil(second.openBot(id: bot.id))
+        second.prepareToQuit(); second.shutdown()
+        let third = host(restore: true)
+        XCTAssertEqual(third.restoreSessions(), 2)
+        XCTAssertEqual(third.sessions.filter { $0.botID == bot.id }.count, 1)
+    }
+
+    func testTypedPromptsHoldNoKeyPresses() {
+        XCTAssertEqual(ScheduledAgent.quoted("api\tcheck\u{1b}[A it's\u{3}"), "'api check [A it'\\''s '")
     }
 
     func testOneMainSessionPerGroupListedFirst() throws {
@@ -222,6 +285,14 @@ import AFKCore
         customizer.setClaudeKnowsAFK(true)
         let skill = try String(contentsOf: account.appendingPathComponent("skills/afk/SKILL.md"), encoding: .utf8)
         XCTAssertTrue(skill.hasPrefix("---\nname: afk\n")); XCTAssertTrue(skill.contains(inbox.path + "/README.md"))
+        // A skill the person wrote under the same name is theirs.
+        let other = root.appendingPathComponent(".claude"), file = other.appendingPathComponent("skills/afk/SKILL.md")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: file)
+        let theirs = Customizer(folder: customize, agentFolder: inbox) { [other] }
+        XCTAssertFalse(theirs.claudeKnowsAFK)
+        theirs.setClaudeKnowsAFK(true); theirs.setClaudeKnowsAFK(false)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "mine")
         customizer.setClaudeKnowsAFK(false)
         XCTAssertFalse(customizer.claudeKnowsAFK)
         XCTAssertFalse(FileManager.default.fileExists(atPath: account.appendingPathComponent("skills/afk").path))
@@ -245,6 +316,8 @@ import AFKCore
         XCTAssertEqual(rows.map { $0.map(\.text).joined() }, ["one", "", "red bold"])
         XCTAssertEqual(rows[2].first?.color, .ansi(1)); XCTAssertEqual(rows[2].last?.bold, true)
         XCTAssertEqual(session.preview(rows: 1).count, 1)
+        session.screen?.append(Data("\u{1b}[8mhunter2\u{1b}[0m.".utf8))
+        XCTAssertEqual(session.preview(rows: 1).first?.map(\.text).joined(), "       .", "Hidden text stays hidden")
     }
 
     /// The example in the README is what Claude Code copies, so it has to be right.

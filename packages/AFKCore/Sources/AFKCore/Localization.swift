@@ -20,14 +20,19 @@ public enum L10n {
             guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int, size <= 512 * 1024,
                   let data = try? Data(contentsOf: file), let table = try? JSONDecoder().decode([String: String].self, from: data) else { continue }
             // A translation with different placeholders would crash or garble formatted text.
-            added = table.filter { key, value in !value.isEmpty && placeholders(value) == placeholders(text(key, language: "en")) }
+            added = table.filter { key, value in 
+                let expected = placeholders(text(key, language: "en"))
+                // Text without placeholders is never formatted, so a plain % is safe there.
+                return !value.isEmpty && (expected.isEmpty || placeholders(value) == expected)
+            }
             return
         }
         added = [:]
     }
     static func placeholders(_ text: String) -> [String] {
-        let pattern = try! NSRegularExpression(pattern: "%(@|lld|d)")
-        return pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { (text as NSString).substring(with: $0.range) }
+        let pattern = try! NSRegularExpression(pattern: #"%%|%(\d+\$)?[-+ #0']*(\*|\d+)?(\.(\*|\d+)?)?(hh|h|ll|l|q|L|z|t|j)?[@a-zA-Z]"#)
+        return pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .map { (text as NSString).substring(with: $0.range) }.filter { $0 != "%%" }
     }
     /// Every English string, for whoever translates AFK.
     public static var english: [String: String] {

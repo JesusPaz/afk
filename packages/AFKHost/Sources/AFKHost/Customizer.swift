@@ -109,15 +109,19 @@ public final class Customizer: ObservableObject {
     }
 
     private static func skillFile(_ root: URL) -> URL { root.appendingPathComponent("skills/afk/SKILL.md") }
-    public var claudeKnowsAFK: Bool { claudeFolders().contains { FileManager.default.fileExists(atPath: Self.skillFile($0).path) } }
+    private static let skillMark = "<!-- Written by AFK. Turning the option off in AFK removes this file. -->"
+    /// A skill of the same name that the person wrote is never shown as ours, replaced or removed.
+    private static func isOurs(_ file: URL) -> Bool { (try? String(contentsOf: file, encoding: .utf8))?.contains(skillMark) == true }
+    public var claudeKnowsAFK: Bool { claudeFolders().contains { Self.isOurs(Self.skillFile($0)) } }
     /// Adds or removes a Claude Code skill, so any session can change AFK when asked.
     public func setClaudeKnowsAFK(_ on: Bool) {
         for root in claudeFolders() {
             let file = Self.skillFile(root), directory = file.deletingLastPathComponent()
             if on {
+                guard !FileManager.default.fileExists(atPath: file.path) || Self.isOurs(file) else { continue }
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? Data(skill.utf8).write(to: file, options: .atomic)
-            } else { try? FileManager.default.removeItem(at: file); rmdir(directory.path) }
+            } else if Self.isOurs(file) { try? FileManager.default.removeItem(at: file); rmdir(directory.path) }
         }
         objectWillChange.send()
     }
@@ -134,6 +138,8 @@ public final class Customizer: ObservableObject {
         - Bots, groups, sessions, scheduled agents, keeping the Mac awake: `\(agentFolder?.path ?? folder.path)/README.md`
 
         `state.json` in the second folder lists what is open. `$AFK_SESSION` is this terminal's session id. After writing a file, check for an `.error.txt` beside it.
+
+        \(Self.skillMark)
 
         """
     }

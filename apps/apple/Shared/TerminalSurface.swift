@@ -134,7 +134,7 @@ final class TerminalContainer: PlatformView {
             apply(colors: look)
             #if os(macOS)
             let font = AFKStyle.terminalFont(look)
-            if font != terminal.font { setFont(font) }
+            if font != terminal.font { setFont(font); needsLayout = true }
             #endif
         }
     }

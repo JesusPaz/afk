@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import AFKCore
 
 /// A Claude Code conversation running in a terminal, found through the file Claude Code keeps for
 /// each live process (`~/.claude/sessions/<pid>.json`). That file is Claude Code's own and may change:
@@ -7,15 +8,29 @@ import Foundation
 public struct ClaudeSession: Codable, Equatable {
     public var id: String
     public var directory: String
+    /// The Claude Code folder of the account it belongs to, unless it is the usual one.
+    public var account: String? = nil
 
     /// The conversation of the Claude Code process `pid`, if it is one.
-    static func running(pid: pid_t) -> ClaudeSession? { roots.lazy.compactMap { read(pid: pid, root: $0) }.first }
+    static func running(pid: pid_t) -> ClaudeSession? {
+        roots.lazy.compactMap { root in
+            var found = read(pid: pid, root: root)
+            let folder = root.deletingLastPathComponent().path
+            if folder != usualFolder.path { found?.account = folder }
+            return found?.valid
+        }.first
+    }
+    private static var usualFolder: URL {
+        ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+    }
 
     /// People with several accounts keep one Claude Code folder per account, such as `~/.claude-work`.
     static var roots: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        var folders = [ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) },
-                       home.appendingPathComponent(".claude")].compactMap { $0 }
+        let standard = home.appendingPathComponent(".claude")
+        var folders = [usualFolder]
+        if standard.path != usualFolder.path { folders.append(standard) }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []
         folders += names.filter { $0.hasPrefix(".claude-") }.sorted().prefix(16).map(home.appendingPathComponent)
         return folders.map { $0.appendingPathComponent("sessions") }.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -52,10 +67,14 @@ public struct ClaudeSession: Codable, Equatable {
     /// Only values that are safe to type into a shell: a UUID and an absolute path.
     var valid: ClaudeSession? {
         guard UUID(uuidString: id) != nil, directory.hasPrefix("/"), !directory.contains(where: \.isNewline) else { return nil }
-        return ClaudeSession(id: id.lowercased(), directory: directory)
+        if let account, !account.hasPrefix("/") || account.contains(where: \.isNewline) { return nil }
+        return ClaudeSession(id: id.lowercased(), directory: directory, account: account)
     }
 
     /// Typed into the reopened shell, in the conversation's own folder.
-    var resumeCommand: String { "claude --resume " + id }
+    var resumeCommand: String {
+        guard let account else { return "claude --resume " + id }
+        return "CLAUDE_CONFIG_DIR=\(ScheduledAgent.quoted(account)) claude --resume \(id)"
+    }
 }
 #endif

@@ -132,11 +132,12 @@ final class TerminalScreen: @preconcurrency TerminalDelegate {
                 let cell = line[column]
                 guard cell.width != 0 else { continue }
                 let character = terminal.getCharacter(for: cell)
-                let text = character.unicodeScalars.contains { $0.value < 32 || (127...159).contains($0.value) } ? " " : String(character)
+                let style = cell.attribute.style
+                let text = style.contains(.invisible) || character.unicodeScalars.contains { $0.value < 32 || (127...159).contains($0.value) } ? " " : String(character)
                 if previous == cell.attribute, !runs.isEmpty { runs[runs.count - 1].text += text; continue }
                 previous = cell.attribute
-                let style = cell.attribute.style, inverse = style.contains(.inverse)
-                runs.append(PreviewRun(text: style.contains(.invisible) ? " " : text, color: color(inverse ? cell.attribute.bg : cell.attribute.fg),
+                let inverse = style.contains(.inverse)
+                runs.append(PreviewRun(text: text, color: color(inverse ? cell.attribute.bg : cell.attribute.fg),
                                        bold: style.contains(.bold), dim: style.contains(.dim)))
             }
             shown.append(runs)

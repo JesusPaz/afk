@@ -91,6 +91,7 @@ struct AgentInbox {
         case invalidBot = "A bot needs a name; instructions and task are at most 2000 characters; every is 5 to 1440 minutes; until is later than time; color is a name from README.md or #RRGGBB."
         case botsFull = "AFK already has 24 bots."
         case cannotOpen = "AFK could not open the terminal: check the session limit, and that command is one line."
+        case missingFolder = "That folder does not exist on this Mac."
         case full = "AFK already has 32 agents."
     }
 

@@ -66,11 +66,16 @@ import AFKHost
         let size = (container.terminal.getTerminal().cols, container.terminal.getTerminal().rows)
         var look = Look.Terminal(); look.background = "#112233"; look.cursor = "#445566"; look.fontSize = 20
         look.ansi = Array(repeating: "#778899", count: 16)
+        var proposed: TerminalSize?
+        container.layoutSubtreeIfNeeded()
+        container.viewportChanged = { proposed = $0 }
         container.look = look
         XCTAssertEqual(container.terminal.nativeBackgroundColor, NSColor(Color(hex: "#112233")!))
         XCTAssertEqual(container.terminal.font.pointSize, 20)
         XCTAssertEqual(container.terminal.getTerminal().cols, size.0); XCTAssertEqual(container.terminal.getTerminal().rows, size.1)
         XCTAssertEqual(container.terminal.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "keep me")
+        container.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(proposed, "A new size asks for a new grid at once")
         container.look = Look.Terminal()
         XCTAssertEqual(container.terminal.nativeBackgroundColor, original.0)
         XCTAssertEqual(container.terminal.font, original.1); XCTAssertEqual(container.terminal.caretColor, original.2)

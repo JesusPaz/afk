@@ -242,6 +242,8 @@ public final class HostController: ObservableObject {
             let start = groupID.flatMap { groupStarts[$0] }
             // A Claude Code conversation resumes in its own folder instead of running the group's command.
             let bot = metadata?.bot.flatMap { id in bots.first { $0.id == id } }
+            // Two terminals must never hold one bot's conversation.
+            if let bot, botSession(bot.id) != nil { unrestored.removeAll { $0.id == item.id }; continue }
             let claude = bot != nil ? nil : item.claude?.valid.flatMap { RestoreState.directory(saved: $0.directory, groupFolder: nil) != nil ? $0 : nil }
             let directory = bot.map { startDirectory(GroupStart(directory: $0.directory))?.path } ?? claude?.directory ?? RestoreState.directory(saved: item.directory, groupFolder: start?.directory, hasCommand: start?.command != nil)
             let profile = metadata?.profile.flatMap { profiles.contains($0) ? $0 : nil } ?? .personal
@@ -332,6 +334,8 @@ public final class HostController: ObservableObject {
     }
     var atSessionLimit: Bool { sessions.filter({ $0.running && !removalRequested.contains($0.id) }).count >= sessionLimit }
     /// The group's start folder when it exists; nil means home.
+    /// A bot opened again, or deleted, no longer needs the terminal left over from an earlier launch.
+    func forgetUnrestored(bot id: String) { unrestored.removeAll { organization.sessions[$0.id]?.bot == id } }
     func startDirectory(_ start: GroupStart?) -> URL? {
         guard let path = start?.directory else { return nil }
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)

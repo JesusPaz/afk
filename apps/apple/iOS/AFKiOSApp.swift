@@ -302,6 +302,11 @@ struct PhoneHome: View {
                 openingBot = nil; opened = session
             }
             .onChange(of: model.error) { _, error in if error != nil { openingBot = nil } }
+            .task(id: openingBot) {
+                // Never jump to a terminal long after the tap.
+                guard openingBot != nil, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
+                openingBot = nil
+            }
             .onChange(of: model.hostAvailable) { _, available in if !available { openingBot = nil } }
             .alert(L10n.text("No se pudo completar la acción"), isPresented: Binding(
                 get: { model.error != nil && !showPair },

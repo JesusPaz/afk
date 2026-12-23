@@ -28,7 +28,9 @@ extension Look {
     /// For text and buttons drawn over the terminal's own background.
     var terminalIsDark: Bool {
         guard let value = terminal.background.flatMap(SessionGroup.rgb) else { return true }
-        return 0.299 * Double(value >> 16 & 255) + 0.587 * Double(value >> 8 & 255) + 0.114 * Double(value & 255) < 140
+        let red = Double(value >> 16 & 255), green = Double(value >> 8 & 255), blue = Double(value & 255)
+        let brightness: Double = 0.299 * red + 0.587 * green + 0.114 * blue
+        return brightness < 140
     }
     /// The window's soft color: the person's own, or the selected group's.
     func tint(_ group: SessionGroup?) -> Color {

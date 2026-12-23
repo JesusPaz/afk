@@ -128,8 +128,10 @@ final class SessionOrganizationTests: XCTestCase {
         session.screen?.append(Data("\u{1b}]0;~ notes\u{7}".utf8))
         XCTAssertEqual(session.name, "~ notes")
         XCTAssertFalse(session.hasAgent)
-        session.screen?.append(Data("\u{1b}]0;me@my-mac:~/work/api\u{7}".utf8))
+        session.screen?.append(Data("\u{1b}]0;me@\(HostSession.hostName).local:~/work/api\u{7}".utf8))
         XCTAssertEqual(session.name, "~/work/api", "The folder, not who and where")
+        session.screen?.append(Data("\u{1b}]0;root@prod-1:/etc\u{7}".utf8))
+        XCTAssertEqual(session.name, "root@prod-1:/etc", "Over SSH the host tells terminals apart")
         XCTAssertEqual(SessionMetadata.clean("\u{202e}name\n\u{7}"), "name")
         XCTAssertEqual(SessionMetadata.clean(String(repeating: "x", count: 9000))?.count, 120)
     }

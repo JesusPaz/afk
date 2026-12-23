@@ -67,6 +67,7 @@ final class CustomizationTests: XCTestCase {
         L10n.loadAdded(from: folder, preferences: ["fr-CA", "en"])
         XCTAssertEqual(L10n.text("Cancelar"), "Annuler")
         XCTAssertNil(L10n.added["Cada %d min"], "A changed placeholder would garble the text")
+        XCTAssertEqual(L10n.placeholders("%@ %s 50%% %1$lld %-5.2f"), ["%@", "%s", "%1$lld", "%-5.2f"], "Any other conversion would read a missing argument")
         L10n.loadAdded(from: folder, preferences: ["de"])
         XCTAssertTrue(L10n.added.isEmpty)
         XCTAssertGreaterThan(L10n.english.count, 140)

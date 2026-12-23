@@ -668,3 +668,5 @@
 "¿Empezar de cero con «%@»?" = "¿Empezar de cero con «%@»?";
 "¿Qué quieres cambiar?" = "¿Qué quieres cambiar?";
 "¿Volver a la apariencia original?" = "¿Volver a la apariencia original?";
+"La carpeta de la acción %@ no existe." = "La carpeta de la acción %@ no existe.";
+"El bot está comprobando si hay trabajo. Inténtalo en un momento." = "El bot está comprobando si hay trabajo. Inténtalo en un momento.";
