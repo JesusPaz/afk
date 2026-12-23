@@ -6,6 +6,8 @@ import OSLog
 import NIOSSL
 
 private struct ControlOffer: Decodable { let type: String; let id: String; let clientID: String }
+private struct PushRequest: Encodable { let clients: [String]; let sound: Bool }
+private struct PushToken: Encodable { let token: String; let sandbox: Bool }
 private struct SecureHostConnection: Codable { let id: String; let token: String }
 
 @MainActor public final class SecureHostRelay: ObservableObject {
@@ -30,9 +32,32 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
     private var generation = UUID()
     private var base: URL?
     private var credentials: SecureHostConnection?
+    private var enrollment: Task<HostIdentity?, Error>?
+    /// The invitation waiting for the relay to open; cancelling clears it.
+    private var inviting: UUID?
     public private(set) var host: HostIdentity?
     public private(set) var trust: HostTrustStore?
     public init() {}
+    /// Everything a paired phone may send; anything else ends its connection. What each phone may actually
+    /// do is decided by `HostController`.
+    static let phoneRequests: Set<String> = [
+        "list", "create", "attach", "viewportNext", "historyPage", "claim", "release", "renew", "input", "resize", "terminate", "closeAndRemove",
+        "move", "setMain", "createMain", "saveAgent", "deleteAgent", "runAgent", "draftAgent",
+        "saveBot", "deleteBot", "openBot", "runBot", "restartBot", "runAction", "customize", "answerDecision",
+    ]
+    /// Asks the relay to wake these phones. It carries no text: they read what happened from this Mac.
+    /// A relay without push, or an older one, refuses it, and the phones see it when they open AFK.
+    public func push(to clients: [String], sound: Bool) {
+        guard let base, let credentials, !clients.isEmpty else { return }
+        let body = PushRequest(clients: Array(clients.prefix(16)), sound: sound)
+        Task { [api] in
+            // One more try, for a network that comes right back.
+            for delay in [0, 10] {
+                try? await Task.sleep(for: .seconds(delay))
+                if let status = try? await api.status(base, path: "v2/push", method: "POST", token: credentials.token, body: body), status < 500 { return }
+            }
+        }
+    }
     public func connect(_ url: URL, id: String, token: String, name: String) async throws -> HostIdentity {
         disconnect(); let currentGeneration = generation
         let origin = try canonicalServer(url.absoluteString)
@@ -57,7 +82,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
                     }
                     guard let self, self.generation == current else { return }
                     let offer = try JSONDecoder().decode(ControlOffer.self, from: data)
-                    if offer.type == "ready" { self.probeDeadline = nil; self.nextProbe = 0; self.connected = true; self.status = L10n.text("Conectado") }
+                    if offer.type == "ready" { self.probeDeadline = nil; self.nextProbe = 0; self.connected = true; self.status = L10n.text("Conectado"); self.closeEnrollment() }
                     else if offer.type == "open" { self.open(offer, generation: current) }
                     else { throw SecureError.protocolViolation }
                 }
@@ -90,9 +115,28 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
         trust = try HostTrustStore(account: "host-trust-v2:\(origin):\(id)")
         base = URL(string: origin)!; credentials = SecureHostConnection(id: id, token: token)
     }
-    public func invitation() throws -> Pairing {
-        guard let base, let host, let trust else { throw SecureError.disconnected }
+    /// Tells the relay which phones this Mac trusts and whether it is waiting for a new one. One at a time, so
+    /// closing an earlier invitation cannot close the next. The list is read when it is sent.
+    private func enroll(open: Bool) -> Task<HostIdentity?, Error>? {
+        guard let base, let credentials, let trust else { return nil }
+        let task = Task { [api, previous = enrollment] in
+            _ = try? await previous?.value
+            return try await api.enroll(base, token: credentials.token, clients: trust.state.peers.map(\.id), open: open)
+        }
+        enrollment = task
+        return task
+    }
+    /// If it does not arrive, the relay stops waiting by itself and the next connection repeats it.
+    private func closeEnrollment() { _ = enroll(open: false) }
+    public func invitation() async throws -> Pairing {
+        guard let base, var host, let trust else { throw SecureError.disconnected }
         try cancelInvitation()
+        let request = UUID(); inviting = request
+        defer { if inviting == request { inviting = nil } }
+        // An older relay has one permanent code.
+        if let opened = try await enroll(open: true)?.value { host = opened }
+        guard inviting == request, host.id == self.host?.id else { throw SecureError.disconnected }
+        self.host = host
         let invite = try trust.invitation(server: base.absoluteString, host: host)
         invitationTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(300))
@@ -107,6 +151,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
         try cancelInvitation()
         do { try trust.revoke(id) } catch { disconnect(); throw error }
         drop(id)
+        closeEnrollment()
         if let base, let credentials { try await api.revoke(base, token: credentials.token, clientID: id, version: "v2") }
     }
     public func expireInvitationIfNeeded() throws {
@@ -114,6 +159,8 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
     }
     public func cancelInvitation() throws {
         let id = candidate?.clientID
+        if inviting != nil || trust?.state.pending != nil { closeEnrollment() }
+        inviting = nil
         candidate = nil; pendingWelcome = nil; invitationTimeout?.cancel(); invitationTimeout = nil
         onPairingEnded?()
         if let id { drop(id) }
@@ -124,7 +171,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
               let transport = channels[candidate.clientID], let trust else { throw SecureError.unauthorized }
         do { try trust.confirm(id) } catch { try? cancelInvitation(); throw error }
         self.candidate = nil; pendingWelcome = nil; invitationTimeout?.cancel(); invitationTimeout = nil
-        onPairingEnded?()
+        onPairingEnded?(); closeEnrollment()
         finishAuthorization(candidate.clientID, welcome: welcome, transport: transport)
     }
     private func finishAuthorization(_ id: String, welcome: SecurePacket, transport: SecureTransport) {
@@ -148,6 +195,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
     public func revokeAll() throws {
         disconnect()
         try trust?.revokeAll()
+        closeEnrollment()
     }
     private func open(_ offer: ControlOffer, generation current: UUID) {
         guard offer.id.count == 32, offer.id.allSatisfy(\.isHexDigit), UUID(uuidString: offer.clientID) != nil,
@@ -203,7 +251,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
                 } else {
                     guard trust.state.peers.contains(where: { $0.id == offer.clientID && $0.certificate == certificate }),
                           packet.type == "message", var m = packet.message,
-                          ["list", "create", "attach", "viewportNext", "historyPage", "claim", "release", "renew", "input", "resize", "terminate", "closeAndRemove"].contains(m.type) else { throw SecureError.protocolViolation }
+                          Self.phoneRequests.contains(m.type) else { throw SecureError.protocolViolation }
                     m.clientID = offer.clientID; self.onMessage?(m)
                 }
             } catch {
@@ -227,6 +275,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
     }
     private func drop(_ id: String) {
         if candidate?.clientID == id {
+            closeEnrollment()
             candidate = nil; pendingWelcome = nil
             invitationTimeout?.cancel(); invitationTimeout = nil; onPairingEnded?()
             do { try trust?.cancelInvitation() } catch { disconnect() }
@@ -243,7 +292,7 @@ private struct SecureHostConnection: Codable { let id: String; let token: String
         invitationTimeout?.cancel(); invitationTimeout = nil
         candidate = nil; pendingWelcome = nil; onPairingEnded?()
         try? trust?.cancelInvitation()
-        generation = UUID(); receiver?.cancel(); receiver = nil; control?.cancel(with: .goingAway, reason: nil); control = nil
+        inviting = nil; generation = UUID(); receiver?.cancel(); receiver = nil; control?.cancel(with: .goingAway, reason: nil); control = nil
         for id in Array(channels.keys) { drop(id) }
         connected = false; status = L10n.text("Sin conexión"); onDisconnect?()
     }
@@ -405,6 +454,19 @@ public struct SecurePhoneConnection: Codable {
             do { try await transport.connect(base: URL(string: saved.server)!, path: "v2/connect", token: saved.credentials.token, identity: saved.identity, server: false, authenticationContext: context, accepts: { DeviceIdentity.fingerprint($0) == saved.hostFingerprint }) }
             catch { if let self, self.transport === transport { self.connectionFailed(error) } }
         }
+    }
+    /// False when the relay does not send notifications.
+    public func registerPush(_ token: String, sandbox: Bool) async throws -> Bool {
+        guard let saved, let base = URL(string: saved.server) else { throw SecureError.disconnected }
+        let status = try await api.status(base, path: "v2/push/token", method: "PUT", token: saved.credentials.token, body: PushToken(token: token, sandbox: sandbox))
+        if status == 204 { return true }
+        if status == 404 { return false }
+        throw URLError(.badServerResponse)
+    }
+    /// A Mac this phone no longer uses must not keep waking it.
+    public func removePush(from old: SecurePhoneConnection) async {
+        guard let base = URL(string: old.server) else { return }
+        _ = try? await api.status(base, path: "v2/push/token", method: "DELETE", token: old.credentials.token, body: [String: String]())
     }
     public func send(_ m: Message) { guard authorized else { return }; var p = SecurePacket(type: "message"); p.message = m; transport?.send(p) }
     public func checkConnection(now: TimeInterval = ProcessInfo.processInfo.systemUptime, force: Bool = false) {

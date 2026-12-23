@@ -703,3 +703,9 @@
 "Pídele a Claude que silencie un bot, cambie las horas o reenvíe los avisos a otra app. Todo queda en afk.json. Fuera de los bots y agentes, Claude solo pregunta por aquí si activas «Enseñar a Claude Code a cambiar AFK» en Personalizar AFK." = "Ask Claude to mute a bot, change the hours or forward notifications to another app. It all lives in afk.json. Besides bots and agents, Claude only asks here if you turn on “Teach Claude Code to change AFK” in Customize AFK.";
 "Claude te necesita" = "Claude needs you";
 "Esa pregunta ya se respondió o venció." = "That question was already answered or has expired.";
+"Solo un iPhone de confianza recibe preguntas y avisos. Actívalo en Dispositivos, en tu Mac." = "Only a trusted iPhone gets questions and notifications. Turn it on under Devices on your Mac.";
+"Tus avisos aparecerán cuando tu Mac se conecte." = "Your notifications will appear when your Mac connects.";
+"Cuando Claude necesite que decidas algo, aparecerá aquí." = "When Claude needs a decision from you, it will appear here.";
+"Tu servidor no envía notificaciones: con AFK cerrado no te llegará nada." = "Your server does not send notifications: nothing will reach you while AFK is closed.";
+"Las notificaciones de AFK están desactivadas en este iPhone." = "AFK notifications are turned off on this iPhone.";
+"Abrir Ajustes" = "Open Settings";

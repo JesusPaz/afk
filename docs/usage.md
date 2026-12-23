@@ -103,8 +103,14 @@ a link, and its answers: **yes or no**, **one of several**, **several at once** 
 - **On the Mac** it arrives as a notification with the answers as buttons. The bell in the
   toolbar (⇧⌘A) lists what is waiting and what you answered before; the Dock shows the count.
   macOS asks once whether AFK may show notifications.
-- **On a trusted iPhone** the questions are at the top of AFK's first screen, while the app is
-  open. There is no push notification yet: nothing arrives while the iPhone app is closed.
+- **On a trusted iPhone** the questions are at the top of AFK's first screen, and the bell opens
+  the notification center: answer or dismiss what is waiting, open the terminal of whoever asked,
+  and see earlier questions, answers and notices. The app icon shows how many were waiting when
+  you last had AFK open. While AFK is open, news arrives as a banner with its text.
+- **With the iPhone app closed** you get “A bot has something for you”, without saying what:
+  tap it, unlock, and the notification center opens. The text stays between your Mac and iPhone.
+  This needs a server with [push notifications](self-hosting.md#push-notifications) set up; if
+  yours has none, the notification center says so. iOS asks once for permission.
 - The first answer counts, on either device. Dismissing or ignoring a question is never a yes;
   it expires after a day unless Claude sets another time.
 
@@ -122,7 +128,7 @@ In **Settings › Notifications** turn questions, notices or sound off, or set q
 questions then wait and are shown together when they end, except urgent ones. Or ask Claude
 (“mute the AWS costs bot”, “no notifications after 9 pm”): it changes `notifications` in
 `afk.json`, explained in the customization folder's README. There, `command` runs a command of
-yours for each alert, for example to forward it to an app that does reach a locked iPhone.
+yours for each alert, for example to forward it to another app.
 Whatever it forwards to can read the question, and you still answer in AFK.
 
 ## Customizing AFK

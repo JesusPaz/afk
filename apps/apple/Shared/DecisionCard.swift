@@ -76,3 +76,19 @@ struct DecisionCard: View {
     private static let height: CGFloat = 22
     #endif
 }
+
+/// How a question ended, or a notice, in the list of earlier ones.
+struct EarlierDecision: View {
+    let decision: Decision
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: decision.title).lineLimit(2)
+                Spacer(minLength: 8)
+                Text(verbatim: decision.result).foregroundStyle(.secondary).lineLimit(1)
+            }.font(.callout)
+            Text(verbatim: decision.source + " · " + (decision.resolved ?? decision.created).formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
+            if decision.kind == .notice, let detail = decision.detail { Text(verbatim: detail).font(.caption).foregroundStyle(.secondary) }
+        }.fixedSize(horizontal: false, vertical: true).contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}

@@ -16,7 +16,7 @@ public enum SessionAccess: String, CaseIterable { case none, readOnly, control }
         var idle: Deadline?
         var close: Deadline?
     }
-    private var trustedClients: Set<String> = []
+    private(set) var trustedClients: Set<String> = []
     func setTrustedClients(_ clients: Set<String>) { trustedClients = clients }
     public func isTrusted(_ client: String) -> Bool { trustedClients.contains(client) }
     private var grants: [String: [String: Grant]] = [:]

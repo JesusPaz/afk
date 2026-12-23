@@ -56,6 +56,10 @@ targets:
     type: application
     platform: iOS
     sources: [iOS, Shared, Resources]
+    entitlements:
+      path: iOS/AFK.entitlements
+      properties:
+        aps-environment: development
     dependencies:
       - package: AFK
         product: AFKCore
@@ -71,7 +75,7 @@ targets:
   AFKiOSTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Shared, Tests, iOS/RemoteModel.swift]
+    sources: [Shared, Tests, iOS/RemoteModel.swift, iOS/PhoneNotifier.swift]
     dependencies:
       - package: AFK
         product: AFKCore

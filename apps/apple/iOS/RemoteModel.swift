@@ -165,6 +165,17 @@ final class RemoteModel: ObservableObject {
     @Published private(set) var bots: [Bot] = []
     /// What Claude Code waits for this person to decide.
     @Published private(set) var decisions: [Decision] = []
+    /// Answered questions and notices, newest first.
+    @Published private(set) var recentDecisions: [Decision] = []
+    /// Shows the notification center; the first screen clears it.
+    @Published var showsDecisions = false
+    /// The relay said it sends no notifications.
+    @Published private(set) var pushUnavailable = false
+    /// The Mac trusts this iPhone, once per connection.
+    var onTrusted: (() -> Void)?
+    var onDecisions: (([Decision]) -> Void)?
+    /// Something to put in front of the person now, and whether it sounds.
+    var onAlert: (([Decision], Bool) -> Void)?
     /// The Mac's own look. Kept while disconnected, so colors do not flash.
     @Published private(set) var look = Look()
     var profileBots: [Bot] { bots.filter { $0.profile == currentProfile?.id ?? "personal" } }
@@ -201,7 +212,7 @@ final class RemoteModel: ObservableObject {
         relay.onDisconnect = { [weak self] in
             guard let self else { return }
             let pendingInput = self.inputBuffer.hasPendingInput
-            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.canManageAgents = false; self.agents = []; self.bots = []; self.decisions = []; self.hostAvailable = false
+            self.clearTerminal(); self.sessions = []; self.profiles = []; self.canCreate = false; self.canManageAgents = false; self.agents = []; self.bots = []; self.decisions = []; self.recentDecisions = []; self.hostAvailable = false
             if let failure = self.relay.failure {
                 self.diagnostic = self.relay.diagnostic
                 self.sessionNotice = [pendingInput ? self.sessionNotice : nil, failure].compactMap { $0 }.joined(separator: "\n")
@@ -238,7 +249,9 @@ final class RemoteModel: ObservableObject {
         do {
             _ = try SecureInvitation.decode(invitation)
             guard generation == pairingGeneration else { throw SecureError.disconnected }
+            let previous = relay.saved
             let saved = try await relay.pair(invitation: invitation)
+            if let previous { Task { await relay.removePush(from: previous) } }
             credentials = saved.credentials
             loadHiddenSessions(hostID: saved.credentials.host.id)
             hostName = saved.credentials.host.name; linked = true; error = nil
@@ -304,7 +317,7 @@ final class RemoteModel: ObservableObject {
     func claim() { guard canClaim else { return }; scrollback.returnToLive(); loadingHistory = false; relay.send(Message("claim", sessionID: selected)); objectWillChange.send() }
     func release() { cancelInput(); if owner == credentials?.clientID { relay.send(Message("release", sessionID: selected)) }; owner = "" }
     func leave() { release(); selected = nil; ready = false; clearHistory() }
-    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; canManageAgents = false; agents = []; bots = []; decisions = []; clearHistory() }
+    func suspend() { active = false; cancelPairing(); unlock.invalidate(); release(); relay.disconnect(); ready = false; sessions = []; profiles = []; canManageAgents = false; agents = []; bots = []; decisions = []; recentDecisions = []; clearHistory() }
     func resize(_ size: TerminalSize) {
         viewport = size
         sendSize()
@@ -380,6 +393,10 @@ final class RemoteModel: ObservableObject {
         decisions.removeAll { $0.id == id }
         manage("answerDecision") { $0.decisionID = id; $0.answer = answer }
     }
+    /// Apple's address for this iPhone. Sent again on each connection, because it can change.
+    func registerPush(_ token: String, sandbox: Bool) async {
+        if let accepted = try? await relay.registerPush(token, sandbox: sandbox) { pushUnavailable = !accepted }
+    }
     func createMain(groupID: String) { manage("createMain") { $0.groupID = groupID } }
     func toggleMain(_ session: String) { manage("setMain") { $0.sessionID = session } }
     /// Opens Claude Code on the Mac to change AFK itself.
@@ -398,7 +415,11 @@ final class RemoteModel: ObservableObject {
         case "hostOffline": clearHistory(); cancelInput(); hostAvailable = false; ready = false; owner = ""; status = L10n.text("El Mac no está disponible")
         case "sessions":
             hostAvailable = true; sessions = m.sessions ?? []; canCreate = m.canCreate == true; profiles = m.profiles ?? []
+            let trusted = canManageAgents
             canManageAgents = m.canManageAgents == true; agents = m.agents ?? []; bots = m.bots ?? []; decisions = m.decisions ?? []; look = m.look ?? Look()
+            if canManageAgents && !trusted { onTrusted?() }
+            if !canManageAgents { recentDecisions = [] }
+            onDecisions?(decisions)
             acceptPendingCreate()
             // The Mac relaunched: the same session id now names a new shell, so start over.
             if let next = m.hostEpoch {
@@ -410,6 +431,8 @@ final class RemoteModel: ObservableObject {
             } else if !canClaim { cancelInput(); owner = "" }
             if let selected, !ready, viewportID == nil, sessionNotice == nil { attach(selected) }
 
+        case "recentDecisions": recentDecisions = m.decisions ?? []
+        case "decisionAlert": if let items = m.decisions, !items.isEmpty { onAlert?(items, m.sound == true) }
         case "viewport":
             guard m.sessionID == selected, selectedInfo != nil, let id = viewportID, m.viewportID == id else { return }
             guard let bytes = m.data.flatMap({ Data(base64Encoded: $0) }), let sequence = m.sequence,

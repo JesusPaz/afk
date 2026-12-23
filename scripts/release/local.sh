@@ -53,7 +53,7 @@ for profile in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.
     rm -f "$decoded"
     [[ -z "$profile_uuid" ]] || break
 done
-[[ -n "$profile_uuid" ]] || { echo "No valid App Store profile for com.jesuspaz.afk.ios." >&2; exit 1; }
+[[ -n "$profile_uuid" ]] || { echo "No valid App Store profile with Push Notifications for com.jesuspaz.afk.ios." >&2; exit 1; }
 # Same scheme as the EAS builds: minutes since 2020, always increasing.
 build=$(python3 -c 'import datetime as d; m=int((d.datetime.now(d.timezone.utc)-d.datetime(2020,1,1,tzinfo=d.timezone.utc)).total_seconds()//60); print(f"{m//10000}.{m//100%100}.{m%100}")')
 echo "commit $commit · version $version · build $build"
@@ -106,6 +106,7 @@ python3 scripts/release/cask.py "$tag" "$dist/AFK-$tag-macOS.zip" "$dist/$token.
 step "iPhone: archive and upload to TestFlight"
 xcodebuild "${args[@]}" -scheme AFKiOS -archivePath "$work/AFKiOS.xcarchive" -destination 'generic/platform=iOS' \
     CODE_SIGNING_ALLOWED=NO archive -quiet
+bash scripts/release/sign-entitlements.sh "$work/AFKiOS.xcarchive/Products/Applications/AFK.app"
 export_options "$work/ios.plist" "{'method': 'app-store-connect', 'destination': 'upload', 'signingCertificate': 'Apple Distribution', 'provisioningProfiles': {'com.jesuspaz.afk.ios': '$profile_uuid'}, 'testFlightInternalTestingOnly': True, 'uploadSymbols': True}"
 xcodebuild -exportArchive -archivePath "$work/AFKiOS.xcarchive" -exportPath "$work/ios" -exportOptionsPlist "$work/ios.plist" -allowProvisioningUpdates -quiet
 

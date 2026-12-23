@@ -129,8 +129,19 @@ func (s *Store) Clients(ctx context.Context, hostID string) ([]Client, error) {
 	return clients, rows.Err()
 }
 func (s *Store) Revoke(ctx context.Context, hostID, clientID string) error {
-	_, err := s.DB.Exec(ctx, `UPDATE clients SET revoked_at=now() WHERE host_id=$1 AND id=$2`, hostID, clientID)
-	return err
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `UPDATE clients SET revoked_at=now() WHERE host_id=$1 AND id=$2`, hostID, clientID); err != nil {
+		return err
+	}
+	// A second statement, so it also sees a token stored while the update waited for its row.
+	if _, err = tx.Exec(ctx, `DELETE FROM push_tokens USING clients WHERE client_id=clients.id AND host_id=$1 AND client_id=$2`, hostID, clientID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // RegisterClient grants transport access only. The Mac separately authorizes the TLS identity.
@@ -141,7 +152,8 @@ func (s *Store) RegisterClient(ctx context.Context, id, token, code, name string
 	}
 	defer tx.Rollback(ctx)
 	var h Host
-	err = tx.QueryRow(ctx, "SELECT id,code,name FROM hosts WHERE code=$1 FOR UPDATE", code).Scan(&h.ID, &h.Code, &h.Name)
+	var open bool
+	err = tx.QueryRow(ctx, "SELECT id,code,name,COALESCE(enrollment_until > now(),true) FROM hosts WHERE code=$1 FOR UPDATE", code).Scan(&h.ID, &h.Code, &h.Name, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Host{}, ErrUnauthorized
 	}
@@ -157,6 +169,9 @@ func (s *Store) RegisterClient(ctx context.Context, id, token, code, name string
 			return Host{}, ErrUnauthorized
 		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
+		if !open {
+			return Host{}, ErrUnauthorized
+		}
 		var count int
 		// A rolling enrollment budget, not a lifetime device limit. Keep revoked
 		// rows as tombstones so freeing a slot never revives their credentials.

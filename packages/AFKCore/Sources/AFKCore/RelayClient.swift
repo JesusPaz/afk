@@ -75,6 +75,29 @@ public final class RelayClient: ObservableObject {
         let (_, response) = try await response(to: r)
         guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw AFKError.message(L10n.text("No se pudo revocar el acceso.")) }
     }
+    /// Opens or closes this Mac to new phones; the relay forgets every phone not named. Nil from a relay that cannot.
+    func enroll(_ base: URL, token: String, clients: [String], open: Bool) async throws -> HostIdentity? {
+        struct Body: Encodable { let clients: [String]; let open: Bool }
+        var r = URLRequest(url: base.appendingPathComponent("v2/enrollment")); r.httpMethod = "PUT"; r.timeoutInterval = 15
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        r.httpBody = try JSONEncoder().encode(Body(clients: clients, open: open))
+        let (data, response) = try await response(to: r)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return try JSONDecoder().decode(HostIdentity.self, from: data)
+        case 404: return nil
+        default:
+            let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? "unknown"
+            throw AFKError.message(L10n.serverError(message))
+        }
+    }
+    /// For requests whose only answer is the status.
+    func status(_ base: URL, path: String, method: String, token: String, body: some Encodable) async throws -> Int {
+        var r = URLRequest(url: base.appendingPathComponent(path)); r.httpMethod = method; r.timeoutInterval = 15
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        r.httpBody = try JSONEncoder().encode(body)
+        let (_, response) = try await response(to: r)
+        return (response as? HTTPURLResponse)?.statusCode ?? 0
+    }
     public func connect(_ base: URL, token: String) {
         disconnect(); let current = UUID(); generation = current
         var parts = URLComponents(url: base.appendingPathComponent("v1/connect"), resolvingAgainstBaseURL: false)!

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,9 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/JesusPaz/afk/server/internal/store"
 	"github.com/coder/websocket"
@@ -20,9 +23,15 @@ type Server struct {
 	Store       *store.Store
 	Hub         *Hub
 	Tunnels     *Tunnels
+	Push        *Push // nil when APNs is not configured
 	AllowLegacy bool
-	mu          sync.Mutex
-	attempts    map[string]bucket
+	// ClientIPHeader names a header the trusted proxy always overwrites with the caller's
+	// address. Without it every caller behind a proxy shares one request budget.
+	ClientIPHeader string
+	// RegistrationClosed admits only hosts that are already registered.
+	RegistrationClosed bool
+	mu                 sync.Mutex
+	attempts           map[string]bucket
 }
 type bucket struct {
 	start time.Time
@@ -43,16 +52,34 @@ func fail(w http.ResponseWriter, status int, message string) {
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	d := json.NewDecoder(r.Body)
+	body, err := io.ReadAll(r.Body)
+	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
-	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+	// PostgreSQL text cannot hold NUL.
+	if err != nil || bytes.Contains(body, []byte(`\u0000`)) || d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
 		fail(w, 400, "invalid request")
 		return false
 	}
 	return true
 }
-func (s *Server) allowed(r *http.Request) bool {
+
+// caller identifies who spends the request budget. An IPv6 user owns a whole /64.
+func (s *Server) caller(r *http.Request) string {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	addr, err := netip.ParseAddr(r.Header.Get(s.ClientIPHeader))
+	if s.ClientIPHeader == "" || err != nil {
+		if addr, err = netip.ParseAddr(ip); err != nil {
+			return ip
+		}
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+func (s *Server) allowed(r *http.Request) bool {
+	ip := s.caller(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -119,6 +146,17 @@ func (s *Server) Handler() http.Handler {
 		if len(b.ID) != 36 || len(b.Token) < 40 || len(b.Token) > 128 || len(b.Name) == 0 || len(b.Name) > 80 {
 			fail(w, 400, "invalid registration")
 			return
+		}
+		if s.RegistrationClosed {
+			known, err := s.Store.Authenticate(r.Context(), b.Token)
+			if err != nil && !errors.Is(err, store.ErrUnauthorized) {
+				fail(w, 503, "registration unavailable")
+				return
+			}
+			if err != nil || known.Role != "host" || known.ID != b.ID {
+				fail(w, 401, "unauthorized")
+				return
+			}
 		}
 		h, err := s.Store.Register(r.Context(), b.ID, b.Name, b.Token)
 		if errors.Is(err, store.ErrUnauthorized) {
@@ -187,6 +225,10 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		clientID := r.PathValue("id")
+		if !utf8.ValidString(clientID) || strings.ContainsRune(clientID, 0) {
+			fail(w, 400, "invalid request")
+			return
+		}
 		if s.Store.Revoke(r.Context(), id.ID, clientID) != nil {
 			fail(w, 503, "revocation unavailable")
 			return
@@ -218,6 +260,9 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 	s.tunnelHandlers(mux)
+	if s.Push != nil {
+		s.pushHandlers(mux)
+	}
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		m := &s.Tunnels.metrics

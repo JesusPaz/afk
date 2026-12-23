@@ -36,22 +36,11 @@ struct DecisionList: View {
                     }
                     if !host.decisions.recent.isEmpty {
                         Text(L10n.text("Anteriores")).font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.top, 4)
-                        ForEach(host.decisions.recent) { item in earlier(item) }
+                        ForEach(host.decisions.recent) { item in EarlierDecision(decision: item) }
                     }
                 }.padding(16)
             }.frame(maxHeight: 520).fixedSize(horizontal: false, vertical: true)
         }.frame(width: 360)
-    }
-    private func earlier(_ item: Decision) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: item.title).lineLimit(2)
-                Spacer(minLength: 8)
-                Text(verbatim: item.result).foregroundStyle(.secondary).lineLimit(1)
-            }.font(.callout)
-            Text(verbatim: item.source + " · " + (item.resolved ?? item.created).formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
-            if item.kind == .notice, let detail = item.detail { Text(verbatim: detail).font(.caption).foregroundStyle(.secondary) }
-        }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
     }
 }
 

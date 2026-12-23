@@ -207,6 +207,28 @@ import AFKCore
         send(["yes"], from: "phone"); XCTAssertEqual(host.decisions.recent.first?.answer, ["no"])
     }
 
+    func testAPushOnlyReachesTrustedPhonesWhenThisMacWouldAlert() throws {
+        let host = host(); var pushes: [(clients: [String], sound: Bool)] = []
+        host.push = { pushes.append(($0, $1)) }
+        try ask(#"{"title":"Nobody to tell"}"#, host); XCTAssertTrue(pushes.isEmpty)
+        // Closed or open, connected or not: the phone itself ignores a push it does not need.
+        host.access.setTrustedClients(["phone", "closed"])
+        var m = Message("clientConnected"); m.clientID = "guest"; host.receive(m)
+        try ask(#"{"title":"Deploy?"}"#, host); try ask(#"{"title":"Done"}"#, host, verb: "notify")
+        XCTAssertEqual(pushes.map(\.clients), [["closed", "phone"], ["closed", "phone"]]); XCTAssertEqual(pushes.map(\.sound), [true, false], "A notice is silent, as on the Mac")
+        pushes = []
+        XCTAssertNil(host.customizer?.change(["notifications": ["sound": false]])); try ask(#"{"title":"Quietly?"}"#, host)
+        XCTAssertEqual(pushes.map(\.sound), [false]); pushes = []
+        let minute = Calendar.current.component(.hour, from: Date()) * 60 + Calendar.current.component(.minute, from: Date())
+        func clock(_ offset: Int) -> String { let time = (minute + offset + 1440) % 1440; return String(format: "%02d:%02d", time / 60, time % 60) }
+        XCTAssertNil(host.customizer?.change(["notifications": ["quiet": ["from": clock(-60), "to": clock(60)]]]))
+        try ask(#"{"title":"Later?"}"#, host); XCTAssertTrue(pushes.isEmpty)
+        try ask(#"{"title":"Now?","urgent":true}"#, host); XCTAssertEqual(pushes.count, 1); pushes = []
+        XCTAssertNil(host.customizer?.change(["notifications": ["quiet": NSNull()]])); host.decisions.tick()
+        XCTAssertEqual(pushes.count, 1, "What waited for the quiet hours is told once"); pushes = []
+        host.pause(); try ask(#"{"title":"Paused?"}"#, host); XCTAssertTrue(pushes.isEmpty)
+    }
+
     func testQuestionsAreForTheOwnerOnlyAndTheListIsBounded() throws {
         let host = host()
         for number in 0..<60 { try ask(#"{"title":"\#(number)"}"#, host); host.dismiss(decision: try XCTUnwrap(host.decisions.pending.first).id) }

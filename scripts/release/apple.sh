@@ -60,6 +60,7 @@ PY
     cp "$work/profile.mobileprovision" "$profile_path"
     xcodebuild "${args[@]}" -scheme AFKiOS -destination 'generic/platform=iOS' \
         CODE_SIGNING_ALLOWED=NO archive
+    bash scripts/release/sign-entitlements.sh "$work/AFK.xcarchive/Products/Applications/AFK.app"
 fi
 export APPLE_EXPORT_MODE="$mode"
 python3 - <<'PY'

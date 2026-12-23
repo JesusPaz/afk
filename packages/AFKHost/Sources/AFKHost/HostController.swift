@@ -45,6 +45,8 @@ public final class HostController: ObservableObject {
     public let decisions: DecisionCenter
     /// Puts questions and notices in front of the person on this Mac.
     public var alert: (([Decision]) -> Void)?
+    /// Wakes phones whose app is closed.
+    lazy var push: ([String], Bool) -> Void = { [weak self] in self?.relay.push(to: $0, sound: $1) }
     /// Asks the window to show the questions; it clears it.
     @Published public var showsDecisions = false
     /// A terminal Claude Code asked to bring to the front; the window clears it.
@@ -609,8 +611,11 @@ public final class HostController: ObservableObject {
     }
     public func makePairing() async {
         guard base != nil, secret != nil else { error = L10n.text("Conecta el Mac al relay primero."); return }
-        do { pairing = try relay.invitation() }
-        catch { self.error = error.localizedDescription }
+        let current = pairingGeneration
+        do {
+            let invitation = try await relay.invitation()
+            pairing = invitation
+        } catch { if pairingGeneration == current { self.error = error.localizedDescription } }
     }
     public func refreshClients(server: String? = nil) async {
         do {
@@ -672,7 +677,7 @@ public final class HostController: ObservableObject {
             access.remove(client: client)
             if !enabled { releaseControl(client) }
             restoreTrustedAccess()
-            record(enabled ? .shared : .permissionsRemoved, client: client); publishSessions()
+            record(enabled ? .shared : .permissionsRemoved, client: client); publishSessions(); publishRecentDecisions(to: client)
         } catch { self.error = error.localizedDescription }
     }
     public func upgradeIdentity(server: String) async {
@@ -951,7 +956,7 @@ public final class HostController: ObservableObject {
     func receive(_ m: Message) {
         guard let client = m.clientID else { return }
         if m.type == "clientConnected" {
-            connectedClients.insert(client); clients = relay.clients; record(.connected, client: client); publishSessions(to: client); return
+            connectedClients.insert(client); clients = relay.clients; record(.connected, client: client); publishSessions(to: client); publishRecentDecisions(to: client); return
         }
         if m.type == "clientDisconnected" { views.removeValue(forKey: client); connectedClients.remove(client); releaseControl(client); record(.disconnected, client: client); return }
         guard connectedClients.contains(client) else { return }

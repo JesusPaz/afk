@@ -43,7 +43,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('app "AFK.app"', text)
 
     def test_profile_rejects_wrong_app_team_expiry_and_distribution(self):
-        profile = dict(TeamIdentifier=['TESTTEAM'], Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.afk.ios'},
+        profile = dict(TeamIdentifier=['TESTTEAM'], Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.afk.ios', 'aps-environment': 'production'},
                        ExpirationDate=datetime.datetime.now()+datetime.timedelta(days=30))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'profile.plist'
@@ -51,8 +51,9 @@ class ReleaseTests(unittest.TestCase):
                      (dict(profile, ExpirationDate=datetime.datetime(2020, 1, 1)), False),
                      (dict(profile, ProvisionedDevices=['device']), False),
                      (dict(profile, ProvisionsAllDevices=True), False),
-                     (dict(profile, Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.testa'}), False),
-                     (dict(profile, Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.afk.ios', 'get-task-allow': True}), False)]
+                     (dict(profile, Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.testa', 'aps-environment': 'production'}), False),
+                     (dict(profile, Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.afk.ios'}), False),
+                     (dict(profile, Entitlements={'application-identifier': 'TESTTEAM.com.jesuspaz.afk.ios', 'aps-environment': 'production', 'get-task-allow': True}), False)]
             for value, valid in cases:
                 path.write_bytes(plistlib.dumps(value))
                 result = subprocess.run([sys.executable, str(SCRIPTS/'check-profile.py'), str(path)],
