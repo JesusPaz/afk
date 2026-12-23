@@ -110,10 +110,25 @@ also edit them by hand.
 Colors, order, names and action buttons that open a new terminal also reach the iPhone.
 **Restore original** brings back AFK's look and keeps a copy of yours.
 
-Claude can also create and change bots, groups and sessions by writing files to
-`~/Library/Application Support/AFK/Agents`. Turn on **Teach Claude Code to change AFK** to
-install a small skill, so any conversation can do it when you ask. That folder's
-`state.json` lists what is open, which lets a main session organize the others.
+### Let Claude organize AFK
+
+Turn on **Teach Claude Code to change AFK** in **Customize AFK**. Then tell any Claude Code
+conversation, such as a main session, what you want: “close the finished ones, put the API
+ones in a group and rename them”. It can open, close, rename, move, order, hide and show
+terminals; create, change and delete groups; create profiles; manage and run bots and
+scheduled agents; and change the look. It does so without asking you each time, and AFK
+answers within about a second.
+
+- A terminal that is working is not closed unless Claude insists, which it is told to do
+  only when you know. Closed terminals keep their saved history.
+- Changes that carry a new command to run still ask for your permission in Claude Code.
+- It never sees what is on the other terminals' screens, and cannot type in them.
+
+Behind it is the `afk` command, available in every AFK terminal: `afk state` lists what is
+open, `afk change` and `afk run` apply JSON, and `afk help` explains all of it. Other tools
+and your own scripts can use it too. The switch adds a skill and four rules to the
+`settings.json` of each of your Claude Code folders; turning it off removes them. New
+conversations pick it up.
 
 ## Typing and dictating from the iPhone
 

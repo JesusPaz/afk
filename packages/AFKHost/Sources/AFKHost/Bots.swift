@@ -163,7 +163,48 @@ extension HostController {
         return create(name: L10n.text("Personalizar AFK"), profile: profile, local: local, directory: customizer.folder, run: "claude " + ScheduledAgent.quoted(prompt))
     }
 
-    /// What Claude Code asked for by dropping a file. Nil when done, or why not.
+    /// What Claude Code asked for. Nil when done, or why not.
+    func apply(_ item: AgentInbox.Item) -> String? {
+        switch item {
+        case .workspace(let request): return apply(request)?.rawValue
+        case .look(let changes): return customizer?.change(changes)
+        case .agent(let request):
+            if request.delete == true {
+                guard let id = request.id, agents.contains(where: { $0.id == id }) else { return AgentInbox.Rejection.unknownAgent.rawValue }
+                deleteAgent(id: id); return nil
+            }
+            switch AgentInbox.agent(from: request, groups: groups, existing: agents) {
+            case .failure(let reason): return reason.rawValue
+            case .success(let agent):
+                guard saveAgent(agent) else { return AgentInbox.Rejection.full.rawValue }
+                guard request.run == true else { return nil }
+                guard !agentsStarting.contains(agent.id) else { return AgentInbox.Rejection.alreadyRunning.rawValue }
+                runAgent(id: agent.id)
+                return started(agents.first { $0.id == agent.id }?.lastResult, pending: agentsStarting.contains(agent.id))?.rawValue
+            }
+        }
+    }
+    /// Whether a run that was just asked for is under way.
+    private func started(_ result: ScheduledAgent.RunResult?, pending: Bool) -> AgentInbox.Rejection? {
+        if pending || result == .started { return nil }
+        return result == .stillRunning ? .alreadyRunning : .didNotStart
+    }
+    /// Whether it would run a command of its own, or one that is already here in a folder of its choosing.
+    func needsPermission(_ item: AgentInbox.Item) -> Bool {
+        if item.runsCommands { return true }
+        switch item {
+        case .workspace(.session(let session)):
+            guard session.id == nil, session.folder != nil, session.prompt == nil, let name = session.group else { return false }
+            return groups.contains { ($0.id == name || $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame) && groupStarts[$0.id]?.command != nil }
+        case .workspace(.group(let group)):
+            guard let id = group.id, group.folder != nil else { return false }
+            return groupStarts[id]?.command != nil || agents.contains { $0.groupID == id && $0.precheck != nil }
+        case .workspace(.bot(let bot)): return bot.folder != nil && bots.contains { $0.id == bot.id && $0.precheck != nil }
+        // Its precheck runs in the folder of its group.
+        case .agent(let agent): return agent.group != nil && agents.contains { $0.id == agent.id && $0.precheck != nil }
+        default: return false
+        }
+    }
     func apply(_ request: AgentInbox.WorkspaceRequest) -> AgentInbox.Rejection? {
         func profile(_ name: String?) -> WorkspaceProfile? {
             guard let name else { return .personal }
@@ -179,6 +220,7 @@ extension HostController {
                 guard let id = item.id, bots.contains(where: { $0.id == id }) else { return .unknownBot }
                 deleteBot(id: id); return nil
             }
+            guard [item.run, item.open, item.restart].filter({ $0 == true }).count <= 1 else { return .oneAtATime }
             let existing = item.id.flatMap { id in bots.first { $0.id == id } }
             if item.id != nil && existing == nil { return .unknownBot }
             guard item.profile == nil || profile(item.profile) != nil else { return .unknownProfile }
@@ -187,15 +229,29 @@ extension HostController {
             case .success(var bot):
                 if let wanted = profile(item.profile), item.profile != nil { bot.profile = wanted.rawValue }
                 guard existing != nil || bots.count < Bot.limit else { return .botsFull }
-                return saveBot(bot) ? nil : .invalidBot
+                guard saveBot(bot) else { return .invalidBot }
+                guard item.run == true || item.open == true || item.restart == true else { return nil }
+                guard !botsStarting.contains(bot.id) else { return .alreadyRunning }
+                if item.run == true {
+                    runBot(id: bot.id)
+                    return started(bots.first { $0.id == bot.id }?.lastResult, pending: botsStarting.contains(bot.id))
+                }
+                if item.restart == true { restartBot(id: bot.id) } else { openBot(id: bot.id) }
+                return botsStarting.contains(bot.id) || botSession(bot.id) != nil ? nil : .didNotStart
             }
+        case .profile(let item): return createProfile(name: item.name) == nil ? .invalidProfile : nil
         case .group(let item):
             guard let target = profile(item.profile) else { return .unknownProfile }
+            if item.delete == true {
+                guard let id = item.id, groups.contains(where: { $0.id == id }) else { return .unknownGroup }
+                deleteGroup(id: id); return nil
+            }
             guard item.color.map(SessionGroup.isColor) ?? true, item.symbol.map(SessionGroup.isSymbol) ?? true else { return .invalidGroup }
             let start = GroupStart(directory: item.folder, command: item.command)
             guard let id = item.id else {
                 guard let name = item.name,
                       createGroup(name: name, symbol: item.symbol ?? "diamond", color: item.color ?? "blue", emoji: item.emoji, profile: target, start: start) != nil else { return .invalidGroup }
+                if let position = item.position, let id = groups.last?.id { moveGroup(id: id, position: position) }
                 return nil
             }
             guard var changed = groups.first(where: { $0.id == id }) else { return .unknownGroup }
@@ -207,10 +263,18 @@ extension HostController {
                 setGroupStart(id: id, start: GroupStart(directory: item.folder ?? old?.directory, command: item.command ?? old?.command))
             }
             if item.profile != nil { moveGroup(id: id, profile: target) }
+            if let position = item.position { moveGroup(id: id, position: position) }
             return nil
         case .session(let item):
             var destination: SessionGroup?
-            if let name = item.group {
+            // A bot's terminal can be closed or shown like any other; the rest belongs to the bot.
+            if item.close == true || item.show == true, let found = sessions.first(where: { $0.id == item.id && !removalRequested.contains($0.id) }), item.close == true || found.botID != nil {
+                if item.close != true { shown = found.id; return nil }
+                guard !found.busy || item.force == true else { return .sessionBusy }
+                closeAndRemove(id: found.id); return nil
+            }
+            guard item.close != true else { return .unknownSession }
+            if let name = item.group, !name.isEmpty {
                 switch group(name) { case .success(let found): destination = found; case .failure(let reason): return reason }
             }
             guard let target = profile(item.profile) else { return .unknownProfile }
@@ -221,6 +285,10 @@ extension HostController {
                 session = found
                 if let name = item.name { session.rename(name) }
                 if let destination { moveSession(id: id, groupID: destination.id) }
+                else {
+                    if item.group != nil { moveSession(id: id, groupID: nil) }
+                    if item.profile != nil { moveSession(id: id, profile: target) }
+                }
             } else {
                 let command = item.prompt.map { "claude " + ScheduledAgent.quoted($0.split(whereSeparator: \.isNewline).joined(separator: " ")) } ?? item.command
                 guard let directory = existingDirectory(item.folder) else { return .missingFolder }
@@ -230,6 +298,9 @@ extension HostController {
                 session = created
             }
             if let main = item.main { setMain(id: session.id, main: main) }
+            if let hidden = item.hidden { setHidden(id: session.id, hidden: hidden) }
+            if let position = item.position { moveSession(id: session.id, position: position) }
+            if item.show == true { setHidden(id: session.id, hidden: false); shown = session.id }
             return nil
         }
     }
@@ -240,7 +311,7 @@ extension HostController {
             groups: groups.map { .init(id: $0.id, name: $0.name, profile: self.profile(forGroup: $0.id).rawValue) },
             sessions: sessions.filter { $0.running && !removalRequested.contains($0.id) }.map {
                 .init(id: $0.id, name: $0.name, profile: $0.profile.rawValue, group: $0.groupID, main: $0.isMain, bot: $0.botID,
-                      folder: $0.lastDirectory, activity: $0.activity.rawValue, command: $0.job)
+                      folder: $0.lastDirectory, activity: $0.activity.rawValue, command: $0.job, hidden: $0.isHidden)
             },
             bots: bots)
     }

@@ -599,7 +599,7 @@
 "Acciones" = "Acciones";
 "Afinar alertas" = "Afinar alertas";
 "Alertas que faltan" = "Alertas que faltan";
-"Añade una skill a tu Claude Code para que cualquier conversación pueda crear bots, organizar sesiones o cambiar la apariencia cuando se lo pidas." = "Añade una skill a tu Claude Code para que cualquier conversación pueda crear bots, organizar sesiones o cambiar la apariencia cuando se lo pidas.";
+"Añade una skill y permisos a tu Claude Code. Cualquier conversación podrá abrir, cerrar, renombrar y agrupar terminales, manejar bots y cambiar la apariencia sin preguntarte. Para ejecutar comandos nuevos sí te pedirá permiso." = "Añade una skill y permisos a tu Claude Code. Cualquier conversación podrá abrir, cerrar, renombrar y agrupar terminales, manejar bots y cambiar la apariencia sin preguntarte. Para ejecutar comandos nuevos sí te pedirá permiso.";
 "Bots" = "Bots";
 "Busca lo que puede fallar sin que nadie se entere. Compara los servicios y tareas que corren con las alertas y monitores que existen, y con los incidentes recientes. Lista cada hueco con el riesgo que trae y la alerta que propones, lista para copiar. No cambies nada hasta que yo lo apruebe." = "Busca lo que puede fallar sin que nadie se entere. Compara los servicios y tareas que corren con las alertas y monitores que existen, y con los incidentes recientes. Lista cada hueco con el riesgo que trae y la alerta que propones, lista para copiar. No cambies nada hasta que yo lo apruebe.";
 "Busca los pull requests abiertos donde piden mi review. Lee cada diff y su conversación y revisa que sea correcto, que tenga pruebas y qué riesgos trae. Dame una lista corta con tu veredicto y un borrador de comentarios por PR. No publiques nada hasta que yo lo apruebe." = "Busca los pull requests abiertos donde piden mi review. Lee cada diff y su conversación y revisa que sea correcto, que tenga pruebas y qué riesgos trae. Dame una lista corta con tu veredicto y un borrador de comentarios por PR. No publiques nada hasta que yo lo apruebe.";
@@ -670,3 +670,6 @@
 "¿Volver a la apariencia original?" = "¿Volver a la apariencia original?";
 "La carpeta de la acción %@ no existe." = "La carpeta de la acción %@ no existe.";
 "El bot está comprobando si hay trabajo. Inténtalo en un momento." = "El bot está comprobando si hay trabajo. Inténtalo en un momento.";
+"AFK no pudo cambiar %@. Añade o quita tú estos permisos: %@" = "AFK no pudo cambiar %@. Añade o quita tú estos permisos: %@";
+"Claude Code aún te preguntará cada vez." = "Claude Code aún te preguntará cada vez.";
+"Añadir permisos" = "Añadir permisos";

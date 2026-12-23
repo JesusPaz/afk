@@ -16,7 +16,9 @@ extension ScheduledAgent {
     }
     /// Quotes do not stop a prompt from acting on a typed Tab or Escape, so control characters become spaces.
     static func quoted(_ text: String) -> String {
-        let plain = text.components(separatedBy: .controlCharacters).joined(separator: " ")
+        var plain = text.components(separatedBy: .controlCharacters).joined(separator: " ")
+        // Claude Code would read a leading dash as one of its options, such as one that turns permissions off.
+        if plain.hasPrefix("-") { plain = " " + plain }
         return "'" + plain.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

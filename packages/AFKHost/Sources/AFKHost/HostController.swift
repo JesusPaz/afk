@@ -34,13 +34,15 @@ public final class HostController: ObservableObject {
     @Published public private(set) var agents: [ScheduledAgent] = []
     // The session each agent last opened, so a run that is still going is never started twice.
     private var agentSessions: [String: String] = [:]
-    private var agentsStarting: Set<String> = []
+    private(set) var agentsStarting: Set<String> = []
     let agentInbox: AgentInbox?
     @Published public internal(set) var bots: [Bot] = []
     // Bots waiting for a precheck or for their previous terminal to end.
     var botsStarting: Set<String> = []
     public let customizer: Customizer?
     private var lookSubscription: AnyCancellable?
+    /// A terminal Claude Code asked to bring to the front; the window clears it.
+    @Published public var shown: String?
     /// The terminal in front of the person on this Mac; finished work there needs no mark.
     public var viewing: String? {
         didSet { if viewing != oldValue { sessions.first { $0.id == viewing }?.markSeen() } }
@@ -193,7 +195,11 @@ public final class HostController: ObservableObject {
         }
         // Lets whatever runs here, such as Claude Code, tell AFK which terminal it is in.
         session.environment = ["AFK_SESSION": id]
-        if let agentInbox { session.environment["AFK_GUIDE"] = agentInbox.folder.appendingPathComponent("README.md").path }
+        if let agentInbox { 
+            session.environment["AFK_GUIDE"] = agentInbox.folder.appendingPathComponent("README.md").path
+            // Last, so it never hides a command of the person's own.
+            session.environment["PATH"] = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin") + ":" + agentInbox.toolFolder.path
+        }
         if let metadata = organization.sessions[id] {
             session.rename(metadata.label)
             session.groupID = groups.contains(where: { $0.id == metadata.groupID }) ? metadata.groupID : nil
@@ -450,10 +456,10 @@ public final class HostController: ObservableObject {
         organizationChanged()
     }
     public func deleteGroup(id: String) {
-        if let index = groups.firstIndex(where: { $0.id == id }) { deletedGroupPositions = [id: index] }
+        if let index = groups.firstIndex(where: { $0.id == id }) { deletedGroupPositions[id] = index }
         groups.removeAll { $0.id == id }
         groupProfiles.removeValue(forKey: id)
-        deletedGroupStarts = groupStarts.removeValue(forKey: id).map { [id: $0] } ?? [:]
+        deletedGroupStarts[id] = groupStarts.removeValue(forKey: id)
         for session in sessions where session.groupID == id { place(session, groupID: nil) }
         organizationChanged()
     }
@@ -479,6 +485,29 @@ public final class HostController: ObservableObject {
         guard let position = peers.firstIndex(of: index) else { return }
         let destination = peers[max(0, min(peers.count - 1, position + offset))]
         sessions.swapAt(index, destination); organizationChanged()
+    }
+    /// Moves it to a place among its neighbors, counting from 1.
+    func moveSession(id: String, position: Int) {
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        // Only what the sidebar lists there, in its order: the main session is always first.
+        let slots = sessions.indices.filter {
+            let peer = sessions[$0]
+            return peer.id == id || (peer.profile == session.profile && peer.groupID == session.groupID && peer.isHidden == session.isHidden
+                && peer.running && peer.botID == nil && !removalRequested.contains(peer.id))
+        }
+        let others = slots.map { sessions[$0] }.filter { $0.id != id }
+        var peers = others.filter(\.isMain) + others.filter { !$0.isMain }
+        peers.insert(session, at: min(peers.count, max(1, position) - 1))
+        for (slot, peer) in zip(slots, peers) { sessions[slot] = peer }
+        organizationChanged()
+    }
+    func moveGroup(id: String, position: Int) {
+        guard let group = groups.first(where: { $0.id == id }) else { return }
+        let slots = groups.indices.filter { profile(forGroup: groups[$0].id) == profile(forGroup: id) }
+        var peers = slots.map { groups[$0] }.filter { $0.id != id }
+        peers.insert(group, at: min(peers.count, max(1, position) - 1))
+        for (slot, peer) in zip(slots, peers) { groups[slot] = peer }
+        organizationChanged()
     }
     public func closeAndRemove(id: String) {
         guard let session = sessions.first(where: { $0.id == id }) else { return }
@@ -699,7 +728,7 @@ public final class HostController: ObservableObject {
         if !expired.isEmpty { publishSessions() }
         if moved { scheduleRestoreSave() }
         customizer?.refresh()
-        if ticks % 5 == 0 { readAgentInbox() }
+        if ticks % 5 == 0 || agentInbox?.pending().isEmpty == false { readAgentInbox() }
         if ticks % 15 == 0 { runDueAgents(); runDueBots() }
     }
     // MARK: Scheduled agents
@@ -762,21 +791,23 @@ public final class HostController: ObservableObject {
     /// Adds what Claude Code left in the agent folder and refreshes its README.
     func readAgentInbox() {
         guard let inbox = agentInbox else { return }
+        var answers: [(file: URL, problems: [String])] = []
         for file in inbox.pending() {
-            switch inbox.read(file) {
-            case nil: inbox.reject(file, .unreadable)
-            case .agent(let request):
-                switch AgentInbox.agent(from: request, groups: groups, existing: agents) {
-                case .failure(let reason): inbox.reject(file, reason)
-                case .success(let agent):
-                    if saveAgent(agent) { inbox.accept(file) } else { inbox.reject(file, .full) }
-                }
-            case .workspace(let request):
-                if let reason = apply(request) { inbox.reject(file, reason) } else { inbox.accept(file) }
+            let items = inbox.read(file) ?? [nil]
+            var problems: [String] = []
+            for (index, item) in items.enumerated() {
+                let problem: String?
+                if let item { problem = inbox.isLimited(file) && needsPermission(item) ? AgentInbox.Rejection.needsRun.rawValue : apply(item) }
+                else { problem = AgentInbox.Rejection.unreadable.rawValue }
+                if let problem { problems.append(items.count == 1 ? problem : "Item \(index + 1): \(problem)") }
             }
+            answers.append((file, problems))
         }
+        inbox.writeTool()
         inbox.writeReadme(AgentInbox.readme(folder: inbox.folder, groups: groups, agents: agents, customizeFolder: customizer?.folder))
         inbox.writeState(workspaceState())
+        // Answered last, so whoever waits for it reads the new state.
+        for answer in answers { if answer.problems.isEmpty { inbox.accept(answer.file) } else { inbox.reject(answer.file, answer.problems) } }
     }
     /// Opens Claude Code in a group to help write an agent into the agent folder. Nil without that folder.
     @discardableResult public func draftAgent(groupID: String?, description: String?, local: Bool = true) -> HostSession? {

@@ -15,22 +15,40 @@ struct AgentInbox {
 
     struct Request: Decodable {
         var id: String?
-        var name: String
-        var group: String
-        var prompt: String
-        var time: String
+        var name: String?
+        var group: String?
+        var prompt: String?
+        var time: String?
         var days: [String]?
         var precheck: String?
         var enabled: Bool?
+        var delete: Bool?
+        var run: Bool?
     }
     /// Everything a file may ask for: a scheduled agent, or with `type` a change to the workspace.
-    enum Item { case agent(Request), workspace(WorkspaceRequest) }
-    enum WorkspaceRequest { case bot(BotFile), group(GroupRequest), session(SessionRequest) }
+    enum Item {
+        case agent(Request), workspace(WorkspaceRequest), look([String: Any])
+        /// Whether it would make AFK execute text of the request's own. Asking for that takes the user's permission.
+        var runsCommands: Bool {
+            switch self {
+            case .agent(let item): item.precheck?.isEmpty == false
+            case .workspace(.bot(let item)): item.precheck?.isEmpty == false
+            case .workspace(.group(let item)): item.command?.isEmpty == false
+            case .workspace(.session(let item)): item.command?.isEmpty == false
+            case .workspace(.profile): false
+            case .look(let changes): changes["actions"] != nil
+            }
+        }
+    }
+    enum WorkspaceRequest { case bot(BotFile), group(GroupRequest), session(SessionRequest), profile(ProfileRequest) }
+    struct ProfileRequest: Decodable { var name: String }
     struct GroupRequest: Decodable {
         var id: String?, name: String?, profile: String?, symbol: String?, color: String?, emoji: String?, folder: String?, command: String?
+        var position: Int?, delete: Bool?
     }
     struct SessionRequest: Decodable {
         var id: String?, name: String?, profile: String?, group: String?, main: Bool?, folder: String?, prompt: String?, command: String?
+        var position: Int?, hidden: Bool?, show: Bool?, close: Bool?, force: Bool?
     }
     /// What Claude Code can read to organize the rest: names and states, never terminal contents.
     struct State: Codable, Equatable {
@@ -38,7 +56,7 @@ struct AgentInbox {
         struct Group: Codable, Equatable { var id: String, name: String, profile: String }
         struct Session: Codable, Equatable {
             var id: String, name: String, profile: String, group: String?, main: Bool, bot: String?
-            var folder: String?, activity: String, command: String?
+            var folder: String?, activity: String, command: String?, hidden: Bool
         }
         var profiles: [Profile], groups: [Group], sessions: [Session], bots: [Bot]
     }
@@ -46,19 +64,20 @@ struct AgentInbox {
 
     /// The agent a request describes, or why it cannot be one. Groups match by id or by name, ignoring case.
     static func agent(from request: Request, groups: [SessionGroup], existing: [ScheduledAgent]) -> Result<ScheduledAgent, Rejection> {
-        let wanted = request.group.trimmingCharacters(in: .whitespaces)
+        let old = existing.first { $0.id == request.id }
+        guard request.id == nil || old != nil else { return .failure(.unknownAgent) }
+        guard let wanted = (request.group ?? old?.groupID)?.trimmingCharacters(in: .whitespaces), let name = request.name ?? old?.name,
+              let text = request.prompt ?? old?.prompt else { return .failure(.invalid) }
         let matches = groups.filter { $0.id == wanted || $0.name.compare(wanted, options: .caseInsensitive) == .orderedSame }
         guard matches.count == 1, let group = matches.first else { return .failure(matches.isEmpty ? .unknownGroup : .ambiguousGroup) }
-        guard let time = minutes(request.time) else { return .failure(.badTime) }
-        guard let weekdays = weekdays(request.days) else { return .failure(.badDays) }
+        guard let time = request.time.map(minutes) ?? old?.time else { return .failure(.badTime) }
+        guard let weekdays = request.days == nil && old != nil ? old?.weekdays : weekdays(request.days) else { return .failure(.badDays) }
         // Claude tends to wrap long prompts; the shell gets one line.
-        let prompt = request.prompt.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        var agent = ScheduledAgent(name: request.name, groupID: group.id, prompt: prompt, time: time, weekdays: weekdays, precheck: request.precheck)
-        agent.enabled = request.enabled ?? true
-        if let id = request.id {
-            guard existing.contains(where: { $0.id == id }) else { return .failure(.unknownAgent) }
-            agent.id = id
-        }
+        let prompt = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        var agent = ScheduledAgent(name: name, groupID: group.id, prompt: prompt, time: time, weekdays: weekdays, precheck: request.precheck ?? old?.precheck)
+        if agent.precheck?.isEmpty == true { agent.precheck = nil }
+        agent.enabled = request.enabled ?? old?.enabled ?? true
+        if let old { agent.id = old.id }
         guard let cleaned = agent.cleaned else { return .failure(.invalid) }
         return .success(cleaned)
     }
@@ -91,6 +110,12 @@ struct AgentInbox {
         case invalidBot = "A bot needs a name; instructions and task are at most 2000 characters; every is 5 to 1440 minutes; until is later than time; color is a name from README.md or #RRGGBB."
         case botsFull = "AFK already has 24 bots."
         case cannotOpen = "AFK could not open the terminal: check the session limit, and that command is one line."
+        case sessionBusy = "That terminal is working, so closing it would lose work. Ask the user, then add \"force\": true."
+        case alreadyRunning = "It is still working or starting. Nothing changed about its run; try again later."
+        case didNotStart = "It could not start: check its folder and AFK's session limit."
+        case oneAtATime = "Use only one of run, open and restart."
+        case invalidProfile = "A new profile needs a name that no other profile has."
+        case needsRun = "This would run a command, or run an existing one in another folder. Send it with `afk run`, which asks the user first."
         case missingFolder = "That folder does not exist on this Mac."
         case full = "AFK already has 32 agents."
     }
@@ -104,10 +129,19 @@ struct AgentInbox {
     }
     private func modified(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
 
-    func read(_ url: URL) -> Item? {
+    /// Written by `afk change`, which Claude Code may use without asking.
+    func isLimited(_ url: URL) -> Bool { url.lastPathComponent.hasPrefix("change-") }
+    /// One request, or a list applied in order. Nil inside for the ones that make no sense.
+    func read(_ url: URL) -> [Item?]? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: Self.maxBytes + 1), data.count <= Self.maxBytes else { return nil }
+        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return Self.item(data).map { [$0] } }
+        guard (1...Self.maxItems).contains(list.count) else { return nil }
+        return list.map { item in ((item as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }).flatMap(Self.item) }
+    }
+    static let maxItems = 64
+    private static func item(_ data: Data) -> Item? {
         struct Kind: Decodable { var type: String? }
         let decoder = JSONDecoder()
         guard let kind = try? decoder.decode(Kind.self, from: data) else { return nil }
@@ -116,6 +150,11 @@ struct AgentInbox {
         case "bot": return (try? decoder.decode(BotFile.self, from: data)).map { .workspace(.bot($0)) }
         case "group": return (try? decoder.decode(GroupRequest.self, from: data)).map { .workspace(.group($0)) }
         case "session": return (try? decoder.decode(SessionRequest.self, from: data)).map { .workspace(.session($0)) }
+        case "profile": return (try? decoder.decode(ProfileRequest.self, from: data)).map { .workspace(.profile($0)) }
+        case "look":
+            var changes = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            changes?.removeValue(forKey: "type")
+            return changes.map(Item.look)
         default: return nil
         }
     }
@@ -124,12 +163,12 @@ struct AgentInbox {
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: errorFile(for: url))
     }
-    /// Renamed so it is not read again; the reason is fixed text, never the file's contents.
-    func reject(_ url: URL, _ reason: Rejection) {
+    /// Renamed so it is not read again; the reasons are fixed text and setting names, never the file's contents.
+    func reject(_ url: URL, _ reasons: [String]) {
         let rejected = url.appendingPathExtension("rejected")
         try? FileManager.default.removeItem(at: rejected)
         try? FileManager.default.moveItem(at: url, to: rejected)
-        try? Data((reason.rawValue + "\n").utf8).write(to: errorFile(for: url), options: .atomic)
+        try? Data((reasons.joined(separator: "\n") + "\n").utf8).write(to: errorFile(for: url), options: .atomic)
     }
     private func errorFile(for url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("error.txt") }
 
@@ -143,10 +182,48 @@ struct AgentInbox {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]; encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(state) { Self.replace(folder.appendingPathComponent("state.json"), with: data) }
     }
-    static func replace(_ url: URL, with data: Data) {
+    var toolFolder: URL { folder.appendingPathComponent("bin") }
+    /// The `afk` command that AFK's terminals find in their PATH.
+    func writeTool() {
+        try? FileManager.default.createDirectory(at: toolFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        Self.replace(toolFolder.appendingPathComponent("afk"), with: Data(Self.tool.utf8), mode: 0o700)
+    }
+    static let tool = #"""
+        #!/bin/sh
+        # Written by AFK. Changes AFK from a terminal and says whether it worked.
+        folder=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+        usage() {
+          echo "afk state            what is open, as JSON"
+          echo "afk help             every change you can make"
+          echo "afk change '<json>'  organize terminals, groups, bots and the look"
+          echo "afk run '<json>'     the same, and may also carry commands to execute"
+        }
+        send() {
+          kind=$1; shift
+          if [ $# -gt 0 ]; then text=$1; elif [ -t 0 ]; then usage; exit 2; else text=$(cat); fi
+          name="$kind-$$-$(date +%s)"; umask 077
+          printf '%s\n' "$text" > "$folder/.$name" && mv "$folder/.$name" "$folder/$name.json" || exit 1
+          tries=0
+          while [ -e "$folder/$name.json" ]; do
+            if [ $tries -ge 100 ]; then rm -f "$folder/$name.json"; echo "AFK did not answer. Is it open?" >&2; exit 1; fi
+            tries=$((tries + 1)); sleep 0.1
+          done
+          [ -e "$folder/$name.json.rejected" ] || { echo "Done."; exit 0; }
+          sleep 0.2; cat "$folder/$name.error.txt" >&2
+          rm -f "$folder/$name.json.rejected" "$folder/$name.error.txt"; exit 1
+        }
+        case $1 in
+          state) cat "$folder/state.json" ;;
+          help) cat "$folder/README.md" ;;
+          change|run) send "$@" ;;
+          *) usage; exit 2 ;;
+        esac
+
+        """#
+    static func replace(_ url: URL, with data: Data, mode: Int = 0o600) {
         guard (try? Data(contentsOf: url)) != data else { return }
         try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
     }
 
     static func readme(folder: URL, groups: [SessionGroup], agents: [ScheduledAgent], customizeFolder: URL? = nil) -> String {
@@ -157,14 +234,17 @@ struct AgentInbox {
         var lines = [
             "# Changing AFK from Claude Code",
             "",
-            "AFK watches this folder. Write a JSON file here to create or change bots, groups, sessions and scheduled",
-            "agents; AFK applies it within a few seconds, without restarting. `state.json` lists every profile, group,",
-            "open session and bot with its id, name and activity (`working`, `ready` or `idle`). Read it first; never edit it.",
-            "Your own terminal's session id is in the `AFK_SESSION` environment variable.",
+            "In an AFK terminal, use the `afk` command. Elsewhere it is `\(folder.path)/bin/afk`.",
+            "",
+            "- `afk state` prints every profile, group, open session and bot with its id, name and activity (`working`, `ready` or `idle`). Run it first.",
+            "- `afk change '<json>'` applies one change, or a list of up to \(maxItems) in order: `[{…}, {…}]`. It prints `Done.`, or why not; in a list the rest is still applied. It also reads the JSON from standard input.",
+            "- `afk run '<json>'` is the same for changes that carry a command to execute: `command`, `precheck` or `actions`, or that move an existing command to another `folder`. Claude Code asks the user first.",
+            "",
+            "Do what the user asked without asking again, all of it in one list. Your own terminal's session id is in the `AFK_SESSION` environment variable.",
         ] + (customizeFolder.map { ["Colors, layout, extra commands, panels and languages are in \($0.path); its README.md explains them."] } ?? []) + [
             "",
-            "AFK deletes a file once applied. When it cannot, it renames it to `<name>.json.rejected` and writes the reason to",
-            "`<name>.error.txt`. Always check the folder to confirm.",
+            "Writing the same JSON to a file in this folder also works: AFK deletes it once applied, or renames it to",
+            "`<name>.json.rejected` and writes the reason to `<name>.error.txt`.",
             "",
             "## Bots",
             "",
@@ -187,7 +267,7 @@ struct AgentInbox {
             "- Schedule: `time` alone runs once a day; `every` (5 to 1440 minutes) repeats between `time` and `until`. Without them it only runs when asked.",
             "- `precheck` runs first in the bot's folder; Claude only starts when it exits 0, so a quiet check costs nothing.",
             "- To change a bot, add its `id` and only the fields that change. An empty string clears `task`, `precheck`, `folder`, `time` or `until`; `\"every\": 0` stops repeating.",
-            "- `{\"type\": \"bot\", \"id\": \"…\", \"delete\": true}` removes it. Ask the user first.",
+            "- With its `id`: `\"run\": true` runs its task now, `\"open\": true` opens its terminal, `\"restart\": true` starts a new conversation, `\"delete\": true` removes it. Only delete one the user named.",
             "- Changing `instructions` or `folder` starts a new conversation.",
             "",
             "## Groups",
@@ -196,13 +276,21 @@ struct AgentInbox {
             "",
             "Add `id` to change one. `color` is \(SessionGroup.colors.joined(separator: ", ")) or `#RRGGBB`; `symbol` is any SF Symbol name; `emoji` replaces it.",
             "New terminals in the group start in `folder` and run `command`.",
+            "`\"position\": 1` puts it first. `\"delete\": true` removes the group; its terminals stay open, in no group.",
+            "`id` is required to change or delete one.",
+            "A new profile is `{\"type\": \"profile\", \"name\": \"Client\"}`.",
             "",
             "## Sessions",
             "",
             "- Open one: `{\"type\": \"session\", \"name\": \"Fix login\", \"group\": \"API\", \"prompt\": \"…\"}` starts Claude Code with that prompt; use `command` for any other command, or neither for a plain shell.",
-            "- Rename or move one: add its `id` and `name` or `group`.",
+            "- Change one: add its `id` and `name`, `group` (a name or id; `\"\"` takes it out of its group), `profile`, `position` (1 is first) or `hidden`.",
+            "- Close one: `{\"type\": \"session\", \"id\": \"…\", \"close\": true}`. A terminal that is working is only closed with `\"force\": true`; use it when the user knows. To close your own, do everything else first and add `force`.",
+            "- `\"show\": true` brings it to the front on the Mac.",
             "- `\"main\": true` makes it the group's main session, listed first in its own color. Useful for the one that coordinates the others.",
-            "- Closing a terminal is up to the user.",
+            "",
+            "## Look",
+            "",
+            "`{\"type\": \"look\", \"accent\": \"#7AA2F7\", \"sidebar\": {\"density\": \"compact\"}}` changes only those settings of `afk.json`; `null` returns one to AFK's own.",
             "",
             "## Scheduled agents",
             "",
@@ -213,7 +301,7 @@ struct AgentInbox {
             "",
             "### Add or change an agent",
             "",
-            "Write one JSON file per agent into this folder (\(folder.path)), for example `k8s-review.json`:",
+            "Send it with `afk`, or write one JSON file per agent into this folder (\(folder.path)), for example `k8s-review.json`:",
             "",
             "```json",
             "{",
@@ -231,12 +319,9 @@ struct AgentInbox {
             "- `time`: 24-hour `HH:MM` in the Mac's time zone.",
             "- `days`: day names (`sun` … `sat`), or `[\"daily\"]` or `[\"weekdays\"]`. Default: daily.",
             "- `precheck`: optional one-line shell command run first in the group's folder; Claude only starts when it exits 0 within 120 s.",
-            "- `id`: only to change an existing agent; copy it from the list below. Leave it out to create one.",
+            "- `id`: only to change an existing agent, with just the fields that change; copy it from the list below. Leave it out to create one.",
+            "- With `\"type\": \"agent\"` and its `id`: `\"run\": true` runs it now, `\"delete\": true` removes it.",
             "- The prompt is sent as Claude Code's first message, so it should say what to do and where to write results.",
-            "",
-            "Within a few seconds AFK deletes the file when it accepts it. When it does not, it renames the file to",
-            "`<name>.json.rejected` and writes the reason to `<name>.error.txt`. Check the folder to confirm.",
-            "To delete an agent, ask the user to do it in AFK (Settings › Agents on the Mac, or Agents on the iPhone).",
             "",
             "## Keep the Mac awake",
             "",

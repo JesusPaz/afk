@@ -42,6 +42,8 @@ public final class Customizer: ObservableObject {
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         writeReadme(); refresh()
+        // A skill installed by an earlier version learns what this one can do.
+        for file in claudeFolders().map(Self.skillFile) where Self.isOurs(file) { try? Data(skill.utf8).write(to: file, options: .atomic) }
     }
 
     /// True when the files under `path` changed since the last look.
@@ -95,6 +97,26 @@ public final class Customizer: ObservableObject {
         if look != parsed.look { look = parsed.look }
         report(parsed.problems)
     }
+    /// Changes some settings of `afk.json` and leaves the rest; null removes one. Nil when done, or why not.
+    func change(_ changes: [String: Any]) -> String? {
+        func merged(_ old: [String: Any], _ new: [String: Any]) -> [String: Any] {
+            new.reduce(into: old) { result, item in
+                if item.value is NSNull { result.removeValue(forKey: item.key) }
+                else if let inner = item.value as? [String: Any] { result[item.key] = merged(result[item.key] as? [String: Any] ?? [:], inner) }
+                else { result[item.key] = item.value }
+            }
+        }
+        let exists = FileManager.default.fileExists(atPath: file.path)
+        guard let current = exists ? read(file, limit: 256 * 1024).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) : [:] else {
+            return "afk.json is not valid JSON. Fix it first."
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: merged(current, changes), options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let before = Look.parse((try? JSONSerialization.data(withJSONObject: current)) ?? Data()), let after = Look.parse(data) else { return "Those settings are not valid." }
+        let found = after.problems.filter { !before.problems.contains($0) }
+        guard found.isEmpty else { return found.joined(separator: "; ") }
+        do { try data.write(to: file, options: .atomic) } catch { return "AFK could not write afk.json." }
+        refresh(); return nil
+    }
     private func report(_ found: [String]) {
         if problems != found { problems = found }
         if found.isEmpty { try? FileManager.default.removeItem(at: problemFile) }
@@ -113,6 +135,14 @@ public final class Customizer: ObservableObject {
     /// A skill of the same name that the person wrote is never shown as ours, replaced or removed.
     private static func isOurs(_ file: URL) -> Bool { (try? String(contentsOf: file, encoding: .utf8))?.contains(skillMark) == true }
     public var claudeKnowsAFK: Bool { claudeFolders().contains { Self.isOurs(Self.skillFile($0)) } }
+    private static func settings(_ root: URL) -> URL { root.appendingPathComponent("settings.json") }
+    /// Settings files AFK could not edit, for the person to do it by hand.
+    @Published public private(set) var unchangedSettings: [String] = []
+    /// The skill is there without its permissions, as an earlier version left it, so Claude Code would keep asking.
+    public var lacksPermissions: Bool {
+        claudeFolders().contains { Self.isOurs(Self.skillFile($0)) && !ClaudePermissions.granted(in: Self.settings($0)) }
+    }
+    public static var claudeRules: String { ClaudePermissions.rules.joined(separator: ", ") }
     /// Adds or removes a Claude Code skill, so any session can change AFK when asked.
     public func setClaudeKnowsAFK(_ on: Bool) {
         for root in claudeFolders() {
@@ -122,6 +152,9 @@ public final class Customizer: ObservableObject {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? Data(skill.utf8).write(to: file, options: .atomic)
             } else if Self.isOurs(file) { try? FileManager.default.removeItem(at: file); rmdir(directory.path) }
+            let settings = Self.settings(root)
+            unchangedSettings.removeAll { $0 == settings.path }
+            if !ClaudePermissions.set(on, in: settings) { unchangedSettings.append(settings.path) }
         }
         objectWillChange.send()
     }
@@ -129,15 +162,25 @@ public final class Customizer: ObservableObject {
         """
         ---
         name: afk
-        description: Change the AFK terminal app this session may be running in. Use when the user asks to change AFK's colors, layout, buttons, panels or language, to create or edit AFK bots, groups or scheduled agents, to open, rename or move AFK terminals, or to make a session a group's main session.
+        description: Change the AFK terminal app this session may be running in. Use when the user asks to change AFK's colors, layout, buttons, panels or language, to create or edit AFK bots, groups or scheduled agents, to open, close, rename, group, move, hide or show AFK terminals and sessions, or to make a session a group's main session.
         ---
 
-        AFK reads files from two folders and applies them within seconds, without restarting. Read the README of the one you need first:
+        Use the `afk` command. Do what the user asked in one go, without asking again, then say what changed.
 
-        - Look, buttons, panels, bot templates, languages: `\(folder.path)/README.md`
-        - Bots, groups, sessions, scheduled agents, keeping the Mac awake: `\(agentFolder?.path ?? folder.path)/README.md`
+        1. `afk state` lists every group, session and bot with its id. `$AFK_SESSION` is this terminal's own.
+        2. `afk change '<json>'` applies one change or a list, and prints `Done.` or why not:
 
-        `state.json` in the second folder lists what is open. `$AFK_SESSION` is this terminal's session id. After writing a file, check for an `.error.txt` beside it.
+        ```json
+        [
+          {"type": "group", "name": "API", "color": "teal"},
+          {"type": "session", "id": "…", "name": "Fix login", "group": "API"},
+          {"type": "session", "id": "…", "close": true}
+        ]
+        ```
+
+        `afk help` explains every field: groups, profiles, order, main sessions, bots, scheduled agents, look. Read it before anything not shown here. Changes that carry a command to execute go through `afk run`, which asks the user.
+
+        Panels, bot templates and languages are files: `\(folder.path)/README.md`. Outside AFK's terminals the command is `\(agentFolder?.path ?? folder.path)/bin/afk`; the guide is `\(agentFolder?.path ?? folder.path)/README.md`.
 
         \(Self.skillMark)
 

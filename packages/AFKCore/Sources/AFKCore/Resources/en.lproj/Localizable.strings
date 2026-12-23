@@ -599,7 +599,7 @@
 "Acciones" = "Actions";
 "Afinar alertas" = "Tune alerts";
 "Alertas que faltan" = "Missing alerts";
-"Añade una skill a tu Claude Code para que cualquier conversación pueda crear bots, organizar sesiones o cambiar la apariencia cuando se lo pidas." = "Adds a skill to your Claude Code so any conversation can create bots, organize sessions or change the look when you ask.";
+"Añade una skill y permisos a tu Claude Code. Cualquier conversación podrá abrir, cerrar, renombrar y agrupar terminales, manejar bots y cambiar la apariencia sin preguntarte. Para ejecutar comandos nuevos sí te pedirá permiso." = "Adds a skill and permissions to your Claude Code. Any conversation can open, close, rename and group terminals, manage bots and change the look without asking you. It still asks before running new commands.";
 "Bots" = "Bots";
 "Busca lo que puede fallar sin que nadie se entere. Compara los servicios y tareas que corren con las alertas y monitores que existen, y con los incidentes recientes. Lista cada hueco con el riesgo que trae y la alerta que propones, lista para copiar. No cambies nada hasta que yo lo apruebe." = "Find what can fail without anyone noticing. Compare the services and jobs that run with the alerts and monitors that exist, and with recent incidents. List each gap with its risk and the alert you propose, ready to copy. Change nothing until I approve it.";
 "Busca los pull requests abiertos donde piden mi review. Lee cada diff y su conversación y revisa que sea correcto, que tenga pruebas y qué riesgos trae. Dame una lista corta con tu veredicto y un borrador de comentarios por PR. No publiques nada hasta que yo lo apruebe." = "Find the open pull requests where my review is requested. Read each diff and its conversation, and check correctness, tests and risks. Give me a short list with your verdict and draft comments for each PR. Post nothing until I approve it.";
@@ -670,3 +670,6 @@
 "¿Volver a la apariencia original?" = "Restore the original look?";
 "La carpeta de la acción %@ no existe." = "The folder of the action %@ doesn’t exist.";
 "El bot está comprobando si hay trabajo. Inténtalo en un momento." = "The bot is checking whether there is work. Try again in a moment.";
+"AFK no pudo cambiar %@. Añade o quita tú estos permisos: %@" = "AFK couldn’t change %@. Add or remove these permissions yourself: %@";
+"Claude Code aún te preguntará cada vez." = "Claude Code will still ask you each time.";
+"Añadir permisos" = "Add Permissions";

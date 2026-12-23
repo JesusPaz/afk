@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 import AFKCore
@@ -13,7 +14,16 @@ private struct SessionDrag: Codable, Transferable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var host: HostController?
+    @MainActor var host: HostController? {
+        didSet {
+            // A terminal asked for while the window is closed needs one; reopening the app makes it.
+            shown = host?.$shown.sink { id in
+                guard id != nil, !NSApp.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) else { return }
+                NSWorkspace.shared.open(Bundle.main.bundleURL)
+            }
+        }
+    }
+    private var shown: AnyCancellable?
     private var waitingForTermination = false
     // Set by macOS on the quit request when logging out, restarting or shutting down.
     private var systemQuit: Bool {
@@ -718,6 +728,17 @@ struct MacWorkspace: View {
             // An empty group stays selected while it has no terminals of its own.
             if let selected, selected != WorkspaceItem.overview, selectedBot == nil, !next.contains(selected), selectedGroupID == nil || !visible(groupID: selectedGroupID).isEmpty { self.selected = nil }
         }
+        .onChange(of: selectionLeft) { _, left in
+            // Hidden or closed by Claude Code or an iPhone: move on, as when it is done here.
+            guard left, let id = selected else { return }
+            let groupID = host.sessions.first { $0.id == id }?.groupID
+            selected = (navigationOrder.first { $0.groupID == groupID } ?? navigationOrder.first).map { WorkspaceItem.session($0).tag }
+        }
+        .onChange(of: host.shown, initial: true) { _, id in
+            guard let id else { return }
+            if let session = host.sessions.first(where: { $0.id == id && $0.running }) { open(session) }
+            host.shown = nil
+        }
         .onChange(of: selected) { _, next in
             if let next { lastSelection[profile] = next }
         }
@@ -797,36 +818,37 @@ struct MacWorkspace: View {
         )) { Button(L10n.text("Aceptar")) { host.error = nil } } message: { Text(host.error ?? "") }
     }
     private var sidebar: some View {
-        List(selection: $selected) {
-            Section {
-                HStack(spacing: 8) {
-                    Image(systemName: "rectangle.grid.2x2").foregroundStyle(.secondary).frame(width: 20)
-                    Text(look.name("overview", "Vista general"))
-                    Spacer(minLength: 4)
-                    if readyCount(profile) > 0 { ReadyBadge(count: readyCount(profile)) }
-                }.padding(.vertical, look.rowPadding).tag(WorkspaceItem.overview)
-            }
-            ForEach(look.sections, id: \.self) { section in
-                switch section {
-                case .bots: botSection
-                case .terminals: terminalSection
-                case .groups: ForEach(shownGroups) { group in groupSection(group) }
+        // Stacked, not inset: rows scrolling under the tabs or the footer would show through them.
+        VStack(spacing: 0) {
+            profileSwitcher.padding(.horizontal, 12).padding(.bottom, 6)
+            List(selection: $selected) {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.grid.2x2").foregroundStyle(.secondary).frame(width: 20)
+                        Text(look.name("overview", "Vista general"))
+                        Spacer(minLength: 4)
+                        if readyCount(profile) > 0 { ReadyBadge(count: readyCount(profile)) }
+                    }.padding(.vertical, look.rowPadding).tag(WorkspaceItem.overview)
                 }
+                ForEach(look.sections, id: \.self) { section in
+                    switch section {
+                    case .bots: botSection
+                    case .terminals: terminalSection
+                    case .groups: ForEach(shownGroups) { group in groupSection(group) }
+                    }
+                }
+                hiddenAndEndedSection
             }
-            hiddenAndEndedSection
-        }
-        .listStyle(.sidebar).environment(\.defaultMinListRowHeight, look.rowHeight)
-        .scrollContentBackground(.hidden)
-        .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
-        .safeAreaInset(edge: .top) { profileSwitcher.padding(.horizontal, 12).padding(.bottom, 6) }
-        // Dropping on empty sidebar space takes a session out of its group.
-        .dropDestination(for: SessionDrag.self) { items, _ in
-            drop(items, into: nil)
-        } isTargeted: { targetedGroup = $0 ? "ungrouped" : nil }
-        .overlay { dropHighlight(targetedGroup == "ungrouped").padding(4).allowsHitTesting(false) }
-        .safeAreaInset(edge: .bottom) {
+            .listStyle(.sidebar).environment(\.defaultMinListRowHeight, look.rowHeight)
+            .scrollContentBackground(.hidden)
+            // Dropping on empty sidebar space takes a session out of its group.
+            .dropDestination(for: SessionDrag.self) { items, _ in
+                drop(items, into: nil)
+            } isTargeted: { targetedGroup = $0 ? "ungrouped" : nil }
+            .overlay { dropHighlight(targetedGroup == "ungrouped").padding(4).allowsHitTesting(false) }
             sidebarFooter
         }
+        .background { look.tint(currentGroup).ignoresSafeArea().animation(.easeInOut(duration: 0.25), value: currentGroup?.color) }
         .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
     }
     private var hiddenAndEndedSection: some View {
@@ -971,6 +993,9 @@ struct MacWorkspace: View {
         }
     }
 
+    private var selectionLeft: Bool {
+        host.sessions.contains { $0.id == selected && ($0.isHidden || host.removalRequested.contains($0.id)) }
+    }
     /// The group whose color the window takes.
     private var currentGroup: SessionGroup? {
         selectedBot?.mark ?? host.groups.first { $0.id == selectedGroupID }
