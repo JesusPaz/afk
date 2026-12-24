@@ -6,14 +6,13 @@ import AFKCore
 
 @main
 struct AFKiOSApp: App {
-    @StateObject private var model = RemoteModel()
+    @UIApplicationDelegateAdaptor private var notifier: PhoneNotifier
+    private var model: RemoteModel { notifier.model }
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
             PhoneHome(model: model).task { model.restore() }
-                .overlay {
-                    if phase != .active { Color(.systemBackground).ignoresSafeArea().overlay(Image(systemName: "lock.fill").font(.largeTitle)) }
-                }
+                .modifier(PrivacyCover())
                 .onChange(of: phase) { _, next in
                     if next == .background { model.suspend() }
                     else if next == .active { model.activate() }
@@ -123,13 +122,21 @@ struct PhoneHome: View {
             }
         }
     }
+    /// Nil when whoever asked has no terminal left. A bot can open its own again.
+    private func opener(_ item: Decision) -> (() -> Void)? {
+        let bot = model.bots.first { $0.id == item.botID }
+        guard let session = item.botID.flatMap(model.botSession) ?? model.sessions.first(where: { $0.id == item.sessionID && $0.running }) else {
+            return bot.map { bot in { model.showsDecisions = false; open(bot) } }
+        }
+        // It may be the terminal already on screen, behind the list.
+        return { model.showsDecisions = false; if model.selected != session.id { opened = session } }
+    }
     /// Above everything else, from every profile: someone is waiting.
     @ViewBuilder private var decisionSection: some View {
         if !model.decisions.isEmpty {
             Section {
                 ForEach(model.decisions) { item in
-                    let session = item.botID.flatMap(model.botSession) ?? model.sessions.first { $0.id == item.sessionID && $0.running }
-                    DecisionCard(decision: item, answer: { model.answer(item.id, $0) }, dismiss: { model.answer(item.id, nil) }, open: session.map { found in { opened = found } })
+                    DecisionCard(decision: item, answer: { model.answer(item.id, $0) }, dismiss: { model.answer(item.id, nil) }, open: opener(item))
                         .padding(.vertical, 6)
                 }
             } header: { Text(L10n.text("Claude te necesita")) }
@@ -286,6 +293,7 @@ struct PhoneHome: View {
             .navigationTitle("AFK")
             .toolbar {
                 if model.linked {
+                    ToolbarItem(placement: .topBarLeading) { PhoneDecisionButton(model: model) }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(L10n.text("Nueva sesión"), systemImage: "plus") { newTerminal() }
                             .disabled(!model.hostAvailable || !model.canCreate)
@@ -303,13 +311,14 @@ struct PhoneHome: View {
             } message: {
                 Text([closeTarget?.group?.name, closeTarget?.name].compactMap { $0 }.joined(separator: " / ") + "\n" + L10n.text("Se detendrá la terminal. Su historial guardado se conservará."))
             }
+            .sheet(isPresented: $model.showsDecisions) { PhoneDecisions(model: model, open: opener) }
             .sheet(isPresented: $showPair) { PairForm(model: model) }
             .sheet(isPresented: $choosingNewTerminal) { NewTerminalForm(model: model) }
             .sheet(isPresented: $showAgents) { PhoneAgents(model: model) }
             .sheet(isPresented: $choosingBot) { PhoneBotGallery(model: model) }
             .sheet(isPresented: $customizing) { PhoneCustomize(model: model) }
             .sheet(item: $editingBot) { PhoneBotEditor(model: model, bot: $0) }
-            .navigationDestination(item: $opened) { PhoneTerminal(model: model, session: $0, title: $0.name) }
+            .navigationDestination(item: $opened) { PhoneTerminal(model: model, session: $0, title: $0.name).id($0.id) }
             .onChange(of: model.sessions) { _, _ in
                 guard let id = openingBot, let session = model.botSession(id) else { return }
                 openingBot = nil; opened = session
@@ -674,7 +683,11 @@ struct PhoneTerminal: View {
             Button(L10n.text(currentSession.canRemove == true ? "Cerrar y quitar" : "Terminar sesión"), role: .destructive) { model.closeSession(session.id) }
         } message: { Text([currentSession.group?.name, currentSession.name].compactMap { $0 }.joined(separator: " / ") + "\n" + L10n.text("Se detendrá la terminal. Su historial guardado se conservará.")) }
         .navigationTitle(terminalTitle).navigationBarTitleDisplayMode(.inline)
-        .onAppear { model.attach(session.id) }.onDisappear { dictation.cancel(); model.leave() }
+        .onAppear { model.attach(session.id) }.onDisappear {
+            dictation.cancel()
+            // Another terminal may have opened over this one and be attached already.
+            if model.selected == session.id { model.leave() }
+        }
         .onChange(of: model.selected) { _, selection in if selection == nil { dismiss() } }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

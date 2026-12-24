@@ -62,7 +62,7 @@ explicit authorization; do not revoke or replace Testa's credentials.
 | `MAC_CERTIFICATE_PASSWORD` | Secret | Password of that PKCS#12 export |
 | `IOS_CERTIFICATE_P12_BASE64` | Secret | **Apple Distribution** certificate plus private key |
 | `IOS_CERTIFICATE_PASSWORD` | Secret | Password of the iOS PKCS#12 export |
-| `IOS_PROFILE_BASE64` | Secret | App Store Connect distribution profile for `com.jesuspaz.afk.ios`, matching the iOS certificate |
+| `IOS_PROFILE_BASE64` | Secret | App Store Connect distribution profile for `com.jesuspaz.afk.ios` with Push Notifications, matching the iOS certificate |
 | `HOMEBREW_TAP_REPOSITORY` | Variable | Proposed `JesusPaz/homebrew-tap`; create/choose the tap first |
 | `HOMEBREW_TAP_TOKEN` | Secret | Fine-grained token for that tap only, contents + pull requests write and metadata read |
 
@@ -148,7 +148,8 @@ has no public invitation link. Do not use Testa's bundle or provisioning profile
 For local distribution, use the installed Apple Distribution identity and AFK's
 App Store provisioning profile. Compile a Release archive for
 `generic/platform=iOS`, setting the public HTTPS relay URL and a new numeric build
-number. An unsigned archive can be exported with manual distribution signing.
+number. An unsigned archive can be exported with manual distribution signing after
+`scripts/release/sign-entitlements.sh <AFK.app in the archive>`, which keeps push notifications.
 Use export options `method=app-store-connect`, `destination=export`,
 `signingStyle=manual`, `signingCertificate=Apple Distribution`, the team ID and
 `provisioningProfiles` mapping AFK's bundle to its installed profile UUID. Set

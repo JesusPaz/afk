@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,10 +48,12 @@ type Tunnels struct {
 	controls map[string]*controlPeer
 	pending  map[string]*tunnel
 	metrics  relayMetrics
+	// How often a host connection is checked and kept alive.
+	controlCheck time.Duration
 }
 
 func NewTunnels() *Tunnels {
-	return &Tunnels{controls: map[string]*controlPeer{}, pending: map[string]*tunnel{}}
+	return &Tunnels{controls: map[string]*controlPeer{}, pending: map[string]*tunnel{}, controlCheck: 25 * time.Second}
 }
 func (h *Tunnels) Close() {
 	h.mu.Lock()
@@ -71,11 +74,24 @@ func (h *Tunnels) Revoke(host, client string) {
 		}
 	}
 }
-func (h *Tunnels) control(ctx context.Context, ws *websocket.Conn, host string) {
+
+// Retain ends the tunnels of every client of this host that is not named.
+func (h *Tunnels) Retain(host string, clients []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.pending {
+		if p.hostID == host && !slices.Contains(clients, p.clientID) {
+			p.cancel()
+		}
+	}
+}
+func (h *Tunnels) control(ctx context.Context, ws *websocket.Conn, host string, validate func() bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer ws.CloseNow()
 	p := &controlPeer{offers: make(chan tunnelOffer, 16), cancel: cancel}
+	// Before the host is visible, so offers cannot fill the queue first.
+	p.offers <- tunnelOffer{Type: "ready"}
 	h.mu.Lock()
 	if len(h.controls) >= 64 && h.controls[host] == nil {
 		h.mu.Unlock()
@@ -93,7 +109,6 @@ func (h *Tunnels) control(ctx context.Context, ws *websocket.Conn, host string) 
 	}
 	h.controls[host] = p
 	h.mu.Unlock()
-	p.offers <- tunnelOffer{Type: "ready"}
 	h.metrics.connections.Add(1)
 	defer h.metrics.connections.Add(-1)
 	defer func() {
@@ -111,7 +126,7 @@ func (h *Tunnels) control(ctx context.Context, ws *websocket.Conn, host string) 
 	ws.SetReadLimit(1024)
 	// Control is server-to-host only. The reader also handles WebSocket ping/pong.
 	go func() { defer cancel(); _, _, _ = ws.Read(ctx) }()
-	ticker := time.NewTicker(25 * time.Second)
+	ticker := time.NewTicker(h.controlCheck)
 	defer ticker.Stop()
 	for {
 		select {
@@ -126,6 +141,9 @@ func (h *Tunnels) control(ctx context.Context, ws *websocket.Conn, host string) 
 				return
 			}
 		case <-ticker.C:
+			if !validate() {
+				return
+			}
 			c, stop := context.WithTimeout(ctx, 10*time.Second)
 			err := ws.Ping(c)
 			stop()
@@ -291,7 +309,13 @@ func (s *Server) tunnelHandlers(mux *http.ServeMux) {
 		}
 		ws, err := websocket.Accept(w, r, nil)
 		if err == nil {
-			s.Tunnels.control(r.Context(), ws, id.ID)
+			s.Tunnels.control(r.Context(), ws, id.ID, func() bool {
+				c, stop := context.WithTimeout(r.Context(), 3*time.Second)
+				defer stop()
+				// A database outage must not disconnect every Mac; a removed host must.
+				_, err := s.Store.Authenticate(c, r.Header.Get("Authorization")[7:])
+				return !errors.Is(err, store.ErrUnauthorized)
+			})
 		}
 	})
 	mux.HandleFunc("GET /v2/connect", func(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +339,31 @@ func (s *Server) tunnelHandlers(mux *http.ServeMux) {
 		if ok {
 			s.Tunnels.accept(r.Context(), w, r, id)
 		}
+	})
+	mux.HandleFunc("PUT /v2/enrollment", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.tunnelIdentity(w, r, "host")
+		if !ok {
+			return
+		}
+		var b struct {
+			Clients []string `json:"clients"`
+			Open    bool     `json:"open"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		// A missing list must not be read as an empty one, which revokes every phone.
+		if b.Clients == nil || len(b.Clients) > 64 {
+			fail(w, 400, "invalid request")
+			return
+		}
+		host, err := s.Store.SetEnrollment(r.Context(), id.ID, b.Clients, b.Open)
+		if err != nil {
+			fail(w, 503, "pairing unavailable")
+			return
+		}
+		s.Tunnels.Retain(id.ID, b.Clients)
+		writeJSON(w, 200, host)
 	})
 	mux.HandleFunc("POST /v2/clients", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

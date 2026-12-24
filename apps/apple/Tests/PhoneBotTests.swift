@@ -41,6 +41,39 @@ import AFKCore
         XCTAssertTrue(model.decisions.isEmpty)
     }
 
+    func testTheNotificationCenterFollowsTheMac() throws {
+        let model = RemoteModel(preferences: UserDefaults(suiteName: UUID().uuidString)!)
+        defer { model.suspend() }
+        var trusted = 0, counts: [Int] = [], alerts: [(items: [Decision], sound: Bool)] = []
+        model.onTrusted = { trusted += 1 }; model.onDecisions = { counts.append($0.count) }; model.onAlert = { alerts.append(($0, $1)) }
+        func receive(_ m: Message) throws { model.relay.onMessage?(try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(m))) }
+        let question = Decision(kind: .yesNo, title: "Merge?", source: "Reviews")
+        var told = Decision(kind: .notice, title: "Done", source: "Reviews"); told.outcome = .told
+        var guest = Message("sessions"); guest.sessions = []
+        try receive(guest); XCTAssertEqual(trusted, 0)
+        var list = guest; list.canManageAgents = true; list.decisions = [question]
+        try receive(list); try receive(list)
+        XCTAssertEqual(trusted, 1, "Asks for permission and registers once per connection"); XCTAssertEqual(counts, [0, 1, 1])
+        var recent = Message("recentDecisions"); recent.decisions = [told]
+        try receive(recent); try receive(list)
+        XCTAssertEqual(model.recentDecisions.map(\.title), ["Done"], "A list does not clear the earlier ones")
+        var alert = Message("decisionAlert"); alert.decisions = [question]; alert.sound = true
+        try receive(alert); XCTAssertEqual(alerts.map(\.items.first?.title), ["Merge?"]); XCTAssertEqual(alerts.first?.sound, true)
+        model.showsDecisions = true
+        model.relay.onDisconnect?()
+        XCTAssertTrue(model.recentDecisions.isEmpty); XCTAssertEqual(counts, [0, 1, 1, 1], "Losing the connection is not an empty list")
+        XCTAssertTrue(model.showsDecisions, "It waits for the Mac to come back")
+        try receive(list); XCTAssertEqual(trusted, 2)
+        try receive(guest); XCTAssertTrue(model.recentDecisions.isEmpty)
+    }
+
+    func testABannerNamesOneQuestionOrCountsSeveral() {
+        let one = Decision(kind: .choice, title: "When?", detail: "Tonight is free.", options: ["Now", "Later"], source: "Lead")
+        let single = PhoneNotifier.content(for: [one], sound: true), several = PhoneNotifier.content(for: [one, one], sound: false)
+        XCTAssertEqual([single.title, single.subtitle, single.body], ["When?", "Lead", "Tonight is free."]); XCTAssertNotNil(single.sound)
+        XCTAssertTrue(several.title.contains("2")); XCTAssertNil(several.sound)
+    }
+
     func testAnOlderMacStillWorks() {
         let model = RemoteModel(preferences: UserDefaults(suiteName: UUID().uuidString)!)
         defer { model.suspend() }

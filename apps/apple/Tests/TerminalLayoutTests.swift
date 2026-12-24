@@ -233,5 +233,31 @@ final class TerminalLayoutTests: XCTestCase {
         XCTAssertNil(TerminalCoordinator.openableLink("mailto:?body=hi"))
         XCTAssertEqual(TerminalCoordinator.openableLink("https://example.com/100%/a b")?.host, "example.com")
     }
+
+    /// Connecting a mouse makes macOS use scrollers that are always visible and take up space.
+    @MainActor func testSlidersAppearOnlyAroundAnotherDevicesLargerGrid() throws {
+        let container = TerminalContainer(frame: CGRect(x: 0, y: 0, width: 900, height: 600))
+        container.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(container.subviews.compactMap { $0 as? NSScrollView }.first)
+        scroll.scrollerStyle = .legacy
+        func show(columns: Int, rows: Int, observing: Bool) {
+            container.observing = observing
+            container.terminal.resize(cols: columns, rows: rows)
+            container.fitRenderer()
+            scroll.tile()
+        }
+        for (columns, rows) in [(80, 24), (200, 80), (80, 24)] {
+            show(columns: columns, rows: rows, observing: false)
+            XCTAssertFalse(scroll.hasHorizontalScroller)
+            XCTAssertFalse(scroll.hasVerticalScroller)
+            XCTAssertEqual(scroll.contentView.frame.size, container.bounds.size)
+        }
+        show(columns: 200, rows: 80, observing: true)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        show(columns: 45, rows: 24, observing: true)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertFalse(scroll.hasVerticalScroller)
+    }
 }
 #endif

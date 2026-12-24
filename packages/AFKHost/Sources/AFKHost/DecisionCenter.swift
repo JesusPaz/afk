@@ -201,12 +201,28 @@ extension HostController {
 
     func connectDecisions() {
         decisions.settings = { [weak self] in self?.notifications ?? Look.Notifications() }
-        decisions.changed = { [weak self] in self?.publishSessions() }
+        decisions.changed = { [weak self] in self?.publishSessions(); self?.publishRecentDecisions() }
         decisions.alert = { [weak self] items in
             guard let self else { return }
-            self.alert?(items)
+            self.alert?(items); self.alertPhones(items)
             if let command = self.notifications.command { Self.forward(items, to: command) }
         }
+    }
+    /// Earlier questions and notices change far less often than sessions, so they travel on their own.
+    func publishRecentDecisions(to client: String? = nil) {
+        for id in connectedClients where (client == nil || client == id) && access.isTrusted(id) {
+            var m = Message("recentDecisions"); m.clientID = id; m.decisions = decisions.recent; relay.send(m)
+        }
+    }
+    /// An open iPhone gets the text here, encrypted. A closed one only gets a push without any, which an open
+    /// one ignores: a phone that just lost its network still looks connected.
+    private func alertPhones(_ items: [Decision]) {
+        guard !remoteAccessPaused else { return }
+        let sound = notifications.sound != false && items.contains { $0.kind != .notice }
+        for id in connectedClients where access.isTrusted(id) {
+            var m = Message("decisionAlert"); m.clientID = id; m.decisions = items; m.sound = sound; relay.send(m)
+        }
+        if !access.trustedClients.isEmpty { push(access.trustedClients.sorted(), sound) }
     }
     @discardableResult public func answer(decision id: String, _ answer: [String]) -> Bool { decisions.answer(id, answer) }
     public func dismiss(decision id: String) { decisions.close(id, .dismissed) }

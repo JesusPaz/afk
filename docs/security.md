@@ -98,6 +98,23 @@ or universally more secure than another product.
 - Questions and answers are kept in `Agents/Decisions` (owner-only): the last 50 finished ones,
   and uncollected answers for up to a week. They reach only trusted phones, inside the encrypted
   transport. macOS keeps delivered notifications in its own Notification Center.
+- An open trusted iPhone shows a banner with the text, which does not stay in Notification Center.
+- Push notifications to a closed iPhone are optional and carry no content: the relay always asks
+  Apple to show the same fixed text, and never receives titles, answers, or bot or session names.
+  They are only a hint. Questions are read and answered solely inside the encrypted transport,
+  after unlocking.
+- The Mac names the phones to wake, always and only those it trusts at that moment, so a phone
+  without trust, or removed on the Mac alone, is not woken even if the relay still knows it. The
+  relay takes the host from its credential and sends only to that host's own non-revoked clients.
+- A phone can store or remove only its own Apple device token, one per client. Registering it again
+  under another client moves it there. Revoking a client deletes it in the same transaction, and a
+  token Apple rejects is dropped. Anyone who learned a device token could register it as theirs and
+  send that phone the fixed text, or stop its notifications until it next connects.
+- Pushes go only to Apple's two fixed addresses, without redirects, at most 60 an hour per Mac,
+  with bounded concurrency and timeouts. Tokens, the signing key and bodies are never logged.
+- What push reveals: the relay learns each phone's Apple device token, when your Mac alerts, which
+  phones it wakes and whether it sounds. Apple learns the token, the time and that AFK sent it.
+  A stolen relay database includes the tokens, which are useless without the signing key.
 - `notifications.command` in `afk.json` is your own command and needs `afk run` to be set. It gets
   the text in environment variables, never inside the command. It may send questions to a third party.
 - The agent folder (`~/Library/Application Support/AFK/Agents`) accepts JSON files
@@ -135,7 +152,17 @@ approval is still required. Pair using the local QR scanner or explicit paste,
 verify the server origin and compare the eight-digit code on both devices. The relay sees host/client routing metadata, addresses,
 timing and ciphertext lengths, and can deny service; it cannot be made availability-
 trusted by encryption. Registration abuse is rate/budget limited, not eliminated.
-The single-instance limiter sees the TCP peer, which may be a shared reverse proxy.
+The single-instance limiter sees the TCP peer, which may be a shared reverse proxy,
+unless `AFK_CLIENT_IP_HEADER` names a header that proxy overwrites. IPv6 callers are
+limited per /64. `AFK_REGISTRATION=closed` stops new hosts from registering.
+Phones can register only while the Mac has an invitation open, for five minutes at most, and
+each invitation has a new code. When it ends, and on every connection, the Mac names the
+phones it trusts and the relay revokes the rest and closes their tunnels, so a revoked phone
+or an old invitation cannot fill the Mac's eight channels. Someone who sees an invitation
+while it is open still can until it ends. A Mac older than this keeps its permanent code
+until it is updated. The relay rechecks a connected Mac every 25 seconds. There is no remote
+rotation of a stolen Mac token, since the thief could rotate it first: close registration
+and delete the row from `hosts`. That token gives no access to content or shells.
 Transport enrollment allows up to 64 non-revoked registrations per host in a rolling
 24-hour window, serialized by a database host-row lock. Older attempts no longer
 consume that budget; revoked rows remain to reject reuse of their credentials.

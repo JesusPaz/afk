@@ -260,6 +260,12 @@ import Security
         received = []; phone.connect()
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertFalse(received.contains { $0.type == "welcome" })
+        // Nor can it register again as another phone with the code it kept.
+        do {
+            let _: HostIdentity = try await RelayClient().request(URL(string: server)!, path: "v2/clients",
+                body: ["id": UUID().uuidString, "token": SecretStore.randomToken(), "code": saved.credentials.host.code, "name": "Revoked"])
+            XCTFail("A revoked phone registered again")
+        } catch {}
         XCTAssertNotEqual(session.lease.owner, saved.credentials.clientID)
 
     }
@@ -308,6 +314,51 @@ import Security
             XCTAssertFalse(host.connecting)
         }
     }
+    func testATrustedPhoneAnswersAndEveryRequestKeepsTheConnection() async throws {
+        try await withTestHost { host, accounts in
+            let account = "secure-test-" + UUID().uuidString; accounts.append(account)
+            let phone = SecurePhoneRelay(account: account, persist: { try SecretStore.write($0, account: account) })
+            defer { phone.disconnect() }
+            var received: [Message] = []
+            phone.onMessage = { received.append($0) }
+            await host.makePairing()
+            let id = try await approvedPair(phone, invitation: XCTUnwrap(host.pairing).secret, host: host).credentials.clientID
+            @MainActor func ask(_ title: String) throws {
+                let request = try XCTUnwrap(DecisionRequest(data: Data("{\"title\":\"\(title)\"}".utf8)))
+                XCTAssertNil(host.decisions.add(request, call: .init(verb: "ask", id: UUID().uuidString, session: nil), source: "Bot", sessionID: nil, botID: nil))
+            }
+            try ask("Private?")
+            // Without trust every request is refused, and the phone stays connected.
+            for type in SecureHostRelay.phoneRequests.sorted() where !["list", "viewportNext", "historyPage"].contains(type) {
+                received = []
+                var m = Message(type, sessionID: UUID().uuidString); m.decisionID = host.decisions.pending.first?.id; m.answer = ["yes"]
+                phone.send(m)
+                do { try await until { received.contains { $0.type == "error" } } } catch { XCTFail("\(type) was not answered"); throw error }
+            }
+            XCTAssertTrue(phone.isConnected); XCTAssertEqual(host.decisions.pending.count, 1)
+            XCTAssertFalse(received.contains { $0.decisions != nil })
+            host.access.setTrustedClients([id]); received = []
+            try ask("Deploy?")
+            try await until { received.contains { $0.type == "decisionAlert" && $0.decisions?.map(\.title) == ["Deploy?"] && $0.sound == true } }
+            var m = Message("answerDecision"); m.decisionID = host.decisions.pending.last?.id; m.answer = ["yes"]; phone.send(m)
+            try await until { received.contains { $0.type == "recentDecisions" && $0.decisions?.first?.answer == ["yes"] } }
+            XCTAssertTrue(phone.isConnected)
+            // The Go side of this test counts what reaches its fake Apple server: this question, once.
+            let accepted = try await phone.registerPush(String(repeating: "ab", count: 32), sandbox: false)
+            XCTAssertTrue(accepted)
+            try ask("Wake me?")
+            try await Task.sleep(for: .seconds(1))
+            // Neither a phone that lost its trust nor any after revoking all is woken again,
+            // although the relay still knows them.
+            var pushed: [[String]] = []
+            host.push = { clients, _ in pushed.append(clients) }
+            try ask("Told?"); XCTAssertEqual(pushed, [[id]]); pushed = []
+            await host.setTrustedAccess(id, enabled: false)
+            try ask("Untrusted?"); XCTAssertTrue(pushed.isEmpty)
+            host.access.setTrustedClients([id]); host.revokeAllDevices()
+            try ask("Revoked?"); XCTAssertTrue(pushed.isEmpty); XCTAssertTrue(host.access.trustedClients.isEmpty); XCTAssertTrue(host.relay.clients.isEmpty)
+        }
+    }
     func testConsentCancellationConcurrencyAndPhonePersistence() async throws {
         try await withTestHost { host, accounts in
             try await pendingRejectionAndPersistenceFailure(host: host, accounts: &accounts)
@@ -330,7 +381,7 @@ import Security
         let credentials = try HostSecret(id: ProcessInfo.processInfo.environment["AFK_E2EE_HOST_ID"] ?? UUID().uuidString, token: SecretStore.randomToken())
         var accounts = ["host-trust-v2:\(try canonicalServer(server)):\(credentials.id)"]
         defer {
-            host.shutdown()
+            host.shutdown(); preferences.removeObject(forKey: "remoteAccessPaused")
             for account in accounts {
                 SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.jesuspaz.afk.poc", kSecAttrAccount as String: account] as CFDictionary)
             }

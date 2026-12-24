@@ -105,8 +105,6 @@ final class TerminalContainer: PlatformView {
         addSubview(scroll)
         #if os(macOS)
         scroll.drawsBackground = false
-        scroll.hasHorizontalScroller = true
-        scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = stage
@@ -225,6 +223,10 @@ final class TerminalContainer: PlatformView {
         let top: CGFloat = framed ? 24 : 0
         let panelSize = CGSize(width: size.width + inset * 2, height: size.height + header + inset)
         stage.frame = CGRect(x: 0, y: 0, width: max(bounds.width, panelSize.width), height: max(bounds.height, panelSize.height + top * 2))
+        // Only another device's grid can stay larger than the window. Otherwise macOS could show
+        // permanent sliders around the terminal, for example when a mouse is connected.
+        scroll.hasHorizontalScroller = observing && stage.frame.width > bounds.width
+        scroll.hasVerticalScroller = observing && stage.frame.height > bounds.height
         panel.frame = CGRect(x: framed ? floor((stage.bounds.width - panelSize.width) / 2) : 0,
                              y: top, width: panelSize.width, height: panelSize.height)
         terminal.setFrameOrigin(CGPoint(x: inset, y: header))

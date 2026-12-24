@@ -76,8 +76,10 @@ public struct Message: Codable {
     /// The Mac's customization, without any command.
     public var look: Look?
     public var actionID: String?
-    /// Questions waiting for the person. Sent only to trusted devices, like bots.
+    /// Questions waiting for the person. Sent only to trusted devices, like bots. A `recentDecisions` message
+    /// carries the earlier ones and `decisionAlert` those to put in front of the person now.
     public var decisions: [Decision]?
+    public var sound: Bool?
     public var decisionID: String?
     /// The chosen options; absent dismisses the question without deciding.
     public var answer: [String]?

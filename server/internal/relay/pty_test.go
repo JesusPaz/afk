@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ func TestRealSecureSwiftPTY(t *testing.T) {
 		"testAllSessionCommandsRejectedWhilePending",
 		"testHistoryRequestRejectedWhilePending",
 		"testConnectionHealthRecoveryPreservesSessions",
+		"testATrustedPhoneAnswersAndEveryRequestKeepsTheConnection",
 	} {
 		t.Run(scenario, func(t *testing.T) { runSecureSwift(t, scenario) })
 	}
@@ -45,9 +47,11 @@ func runSecureSwift(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	relayURL := os.Getenv("AFK_TEST_RELAY_URL")
+	apns := newFakeAPNs(t)
 	if relayURL == "" {
 		app := New(&store.Store{DB: db})
-		srv := httptest.NewServer(app.Handler())
+		app.Push = apns.push
+		srv := httptest.NewServer(withoutBudget(app))
 		defer srv.Close()
 		defer app.Tunnels.Close()
 		defer app.Hub.Close()
@@ -74,6 +78,10 @@ func runSecureSwift(t *testing.T, scenario string) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("secure native integration failed: %v\n%s", err, output)
+	}
+	if got := apns.received(); relayURL != os.Getenv("AFK_TEST_RELAY_URL") && scenario == "testATrustedPhoneAnswersAndEveryRequestKeepsTheConnection" &&
+		(len(got) != 1 || got[0].path != "/3/device/"+strings.Repeat("ab", 32)) {
+		t.Fatalf("the Mac's alert must reach Apple once: %d", len(got))
 	}
 	t.Logf("native secure scenario %s passed", scenario)
 }

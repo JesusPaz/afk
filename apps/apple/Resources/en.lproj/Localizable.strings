@@ -1,0 +1,2 @@
+/* Shown by iOS for a push while AFK is closed. The relay only sends the key. */
+"PUSH_BOT_NEEDS_YOU" = "A bot has something for you";
